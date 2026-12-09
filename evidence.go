@@ -81,18 +81,27 @@ func addEvidenceStorage(pod *core.PodSpec, testIndex int) {
 func (c cluster) collectEvidenceJob(ctx context.Context, namespace string, job *batch.Job, test testConfig, output string) jobResult {
 	container := test.testContainer()
 	var observed *core.Pod
+	var terminal *batch.JobCondition
 	waitErr := wait.PollUntilContextCancel(ctx, 250*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		pod, err := c.workloadPod(ctx, namespace, job)
-		if pod == nil || err != nil {
+		if err != nil {
 			return false, err
 		}
-		if observed != nil && pod.UID != observed.UID {
-			return false, errors.New("test Pod changed identity before evidence collection")
+		if pod != nil {
+			if observed != nil && pod.UID != observed.UID {
+				return false, errors.New("test Pod changed identity before evidence collection")
+			}
+			observed = pod
+			if containerTermination(pod, container) != nil || pod.Status.Phase == core.PodFailed {
+				return true, nil
+			}
 		}
-		observed = pod
-		return containerTermination(pod, container) != nil || pod.Status.Phase == core.PodFailed, nil
+		if test.caseJob {
+			terminal, err = c.jobCondition(ctx, namespace, job)
+		}
+		return terminal != nil, err
 	})
-	result := jobResult{}
+	result := jobResult{condition: terminal}
 	if observed != nil {
 		result.observePod(observed, container)
 	}
@@ -117,31 +126,39 @@ func (c cluster) collectEvidenceJob(ctx context.Context, namespace string, job *
 	terminated := containerTermination(pod, container)
 	if terminated != nil {
 		result.exitCode = &terminated.ExitCode
-		if terminated.ExitCode != 0 {
+		if !test.caseJob && terminated.ExitCode != 0 {
 			result.err = errors.Join(result.err, fmt.Errorf("test container exited %d", terminated.ExitCode))
 		}
-	} else if waitErr == nil {
+	} else if waitErr == nil && (!test.caseJob || test.Report != "") {
 		result.err = errors.Join(result.err, errors.New("missing test container termination status"))
 	}
 
+	state := containerState(pod, container)
+	if !test.caseJob || state != nil && (state.Running != nil || state.Terminated != nil) {
+		result.err = errors.Join(result.err, c.saveLogs(collectCtx, namespace, pod.Name, container, filepath.Join(output, job.Name+".log")))
+	}
 	archive := filepath.Join(output, "evidence.tar")
 	if err := c.copyEvidence(collectCtx, namespace, pod, archive); err != nil {
 		result.err = errors.Join(result.err, fmt.Errorf("collect evidence archive: %w", err))
 	}
-	if data, err := archiveReport(archive, test.Report); len(data) > 0 {
-		cases, parseErr := parseCases(test.Report, string(data))
-		result.cases = cases
-		result.err = errors.Join(result.err, err, parseErr, os.WriteFile(filepath.Join(output, job.Name+reportExtension(test.Report)), data, 0600))
-	} else {
-		result.err = errors.Join(result.err, err)
+	if test.Report != "" {
+		if data, err := archiveReport(archive, test.Report); len(data) > 0 {
+			cases, parseErr := parseCases(test.Report, string(data))
+			result.cases = cases
+			result.err = errors.Join(result.err, err, parseErr, os.WriteFile(filepath.Join(output, job.Name+reportExtension(test.Report)), data, 0600))
+		} else {
+			result.err = errors.Join(result.err, err)
+		}
 	}
-	result.err = errors.Join(result.err, c.saveLogs(collectCtx, namespace, pod.Name, container, filepath.Join(output, job.Name+".log")))
-	if waitErr == nil && terminated != nil {
+	if waitErr == nil && terminal == nil && terminated != nil {
 		if err := c.execEvidence(collectCtx, namespace, pod.Name, io.Discard, "touch", evidenceDone); err != nil {
 			result.err = errors.Join(result.err, fmt.Errorf("finish evidence collection: %w", err))
 		} else {
-			failed, err := c.waitJob(collectCtx, namespace, job)
-			result.err = errors.Join(result.err, failed, err)
+			result.condition, err = c.waitJob(collectCtx, namespace, job)
+			result.err = errors.Join(result.err, err)
+			if !test.caseJob {
+				result.err = errors.Join(result.err, jobFailure(result.condition))
+			}
 		}
 	}
 	return result

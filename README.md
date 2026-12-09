@@ -67,6 +67,37 @@ The first command selects the test on the current build. The second requires tha
 
 The combined report has a fresh `runId` for each attempt and `results.extra.replayOf` for a replay. `results.extra.workloads` includes the exact selection, fixture and template digests, and available Job and Pod UIDs and worker image digest. The `artifactDir` entry points to the workload's captured outcomes relative to `report.json`. A separate checker can compare `selection.roots` against the raw report or Go event stream to find missing, duplicate, skipped, or unfinished tests. For a complete event stream, retain it in `PEIRA_EVIDENCE_DIR` as well as writing it to container output.
 
+## Multi-Job cases
+
+Use `driver` when a test needs several Jobs against the same fixture. `peira run` allocates one namespace and one concurrency slot for the case, deploys the fixture once, runs the driver locally, and owns Job collection and cleanup. Group selection and the run timeout apply to the case.
+
+```yaml
+tests:
+  - name: integration/kv-continuity
+    groups: [kv]
+    fixtureRenderer: [./integration/case-driver, render]
+    driver: [./integration/case-driver, run]
+    report: junit
+```
+
+A `fixtureRenderer` command runs from the source root after allocation. It gets `PEIRA_NAMESPACE` and writes ordinary Kubernetes YAML to stdout. It can embed the assigned namespace in application config, such as `pd.<namespace>:2379`. Peira sends the successful render to kapp before starting the driver. A case can use a static `fixture` from the config in place of `fixtureRenderer`.
+
+The driver receives `PEIRA_NAMESPACE`, `PEIRA_CONTEXT`, and `PEIRA_KUBECONFIG` when the caller supplied an explicit kubeconfig path. Standard kubeconfig environment and defaults are inherited. `PEIRA_BIN` points to the running Peira executable. Its `job` commands connect to the supervising case through a private local Unix socket inherited from the driver environment.
+
+```sh
+"$PEIRA_BIN" job start < seed-job.yaml
+# Returns {"name":"seed","uid":"..."}
+"$PEIRA_BIN" job await seed JOB_UID
+```
+
+`start` accepts one `batch/v1` Job or `v1` Pod in YAML or JSON on stdin. Set `metadata.name` to a unique name within the case. Peira submits it in the case namespace and preserves Kubernetes worker settings and a Job's `spec.activeDeadlineSeconds`. Jobs use one non-retrying Pod with `restartPolicy: Never`. They use Kubernetes-generated selectors and stay under Peira's cleanup, so automatic Job TTLs and custom Job controllers are rejected. For several containers, pass `--container NAME` or name the worker `test`.
+
+`await` returns JSON with the observed Job `condition`, Job and Pod UIDs, and the worker's `exitCode` when available. `log`, `report`, and `evidence` are paths relative to `PEIRA_CASE_DIR`. The `log` file holds the Kubernetes container log stream. A raw Job needs only its existing binary. Use `--report junit` or `--report ctrf` for a worker that already writes a report, `--evidence` for files written under `PEIRA_EVIDENCE_DIR`, and `--events test2json` for live Go failure output. A successfully observed failed Job is still a successful `await` request, with `status: failed` in the JSON.
+
+The driver writes the case's JUnit or CTRF report to `PEIRA_REPORT_PATH`. It can use the observed Job exit status and log to make assertions. Peira records each Job separately under `results.extra.workloads[].jobs`. Job collection and cleanup errors affect the case verdict.
+
+For the Sirocco KV flow, submit the existing `seed` Job object, await it, and read the handle from its log. Replace the KV Pod and check the PVC UID in the case driver. Submit the `read` Job with the old handle in its environment, then record the continuity assertion in the case report. If a Job must overlap the replacement, start it, wait for the test's readiness signal, replace the Pod, and then await that Job. The [self-test driver](selftest/case/main.go) exercises both sequences.
+
 ## Self-tests
 
 The local cluster needs permission to create disposable namespaces and manage their contents. Install kapp on the caller's `PATH` and make the self-test images available to the cluster. Docker Desktop's local Kubernetes cluster can use the image tags built below. Set `GOARCH` to the cluster architecture if it differs from the build machine.
@@ -104,5 +135,14 @@ docker run --rm --entrypoint /replay.test peira-selftest:replay-v1 -test.list . 
 ```
 
 Both runs should exit `1`. The replay's archived `events.jsonl` should contain `TestSelection` and `TestSelection/footprint`. `TestSelectionSibling` should appear in the original run only.
+
+The `case` group runs two isolated cases in parallel. It needs a default StorageClass. Each case checks the rendered fixture address, reads an old handle after replacing its PVC-backed fixture Pod, and observes an expected raw Job failure and a Job deadline. The `case-cancel` group writes `cancel-ready` in its case directory while a Job is active. Interrupt Peira at that point to exercise partial evidence and cleanup. The `case-render-error` group exercises cleanup after a renderer emits partial YAML and exits unsuccessfully.
+
+```sh
+go build -o selftest/peira-case ./selftest/case
+CGO_ENABLED=0 GOOS=linux go build -o selftest/peira-selftest ./selftest
+docker build -t peira-selftest:case-v1 selftest
+./peira run --context docker-desktop --group case
+```
 
 `go test ./...` checks config selection, both report formats, replay input validation, and namespace admission and cleanup using controlled Job completion.

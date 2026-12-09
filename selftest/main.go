@@ -28,6 +28,10 @@ func run(args []string) error {
 		case "pod-peer":
 			fmt.Println("peer container output")
 			return nil
+		case "case-fixture":
+			return serveCaseFixture()
+		case "case-seed", "case-read", "case-overlap":
+			return runCaseWorker(args[0])
 		}
 	}
 	if len(args) == 1 && args[0] == "serve" {

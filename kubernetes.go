@@ -147,17 +147,19 @@ func (c cluster) startJob(ctx context.Context, namespace, name string, test test
 
 type jobResult struct {
 	identity     jobIdentity
+	condition    *batch.JobCondition
 	cases        []testCase
 	err          error
 	blocked      bool
 	exitCode     *int32
 	firstFailure *liveFailure
+	jobs         []caseJobResult
+	fixture      string
+	fixtureHash  string
 }
 
 func (c cluster) runTest(ctx context.Context, cfg config, namespace string, test testConfig, dir string, onFailure func(*liveFailure)) (result jobResult) {
-	collect := c.collectJob
 	if test.Evidence {
-		collect = c.collectEvidenceJob
 		defer func() {
 			if result.err != nil || result.firstFailure != nil || summarize(result.cases).Failed > 0 {
 				diagnosticCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -167,23 +169,37 @@ func (c cluster) runTest(ctx context.Context, cfg config, namespace string, test
 		}()
 	}
 	if test.Fixture != "" {
-		manifest := cfg.Fixtures[test.Fixture]
-		if err := c.kapp(ctx, "deploy", namespace, test.Fixture, manifest, dir); err != nil {
+		if err := c.deployFixture(ctx, namespace, test.Fixture, cfg.Fixtures[test.Fixture], dir, test.fixtureHash); err != nil {
 			return jobResult{err: err, blocked: true}
-		}
-		if test.fixtureHash != "" {
-			digest, err := fixtureFingerprint(manifest)
-			if err != nil {
-				return jobResult{err: fmt.Errorf("check deployed fixture input: %w", err), blocked: true}
-			}
-			if digest != test.fixtureHash {
-				return jobResult{err: errors.New("fixture input changed during deployment"), blocked: true}
-			}
 		}
 	}
 	job, err := c.startJob(ctx, namespace, "test", test, cfg.Timeout)
 	if err != nil {
 		return jobResult{err: fmt.Errorf("submit Job: %w", err), blocked: true}
+	}
+	return c.observeJob(ctx, namespace, job, test, dir, onFailure)
+}
+
+func (c cluster) deployFixture(ctx context.Context, namespace, name, manifest, dir, expectedHash string) error {
+	if err := c.kapp(ctx, "deploy", namespace, name, manifest, dir); err != nil {
+		return err
+	}
+	if expectedHash != "" {
+		digest, err := fixtureFingerprint(manifest)
+		if err != nil {
+			return fmt.Errorf("check deployed fixture input: %w", err)
+		}
+		if digest != expectedHash {
+			return errors.New("fixture input changed during deployment")
+		}
+	}
+	return nil
+}
+
+func (c cluster) observeJob(ctx context.Context, namespace string, job *batch.Job, test testConfig, dir string, onFailure func(*liveFailure)) (result jobResult) {
+	collect := c.collectJob
+	if test.Evidence {
+		collect = c.collectEvidenceJob
 	}
 	defer func() {
 		result.identity.Job, result.identity.JobUID = job.Name, job.UID
@@ -217,29 +233,51 @@ func (c cluster) runTest(ctx context.Context, cfg config, namespace string, test
 }
 
 func (c cluster) collectJob(ctx context.Context, namespace string, job *batch.Job, test testConfig, output string) jobResult {
-	var result jobResult
-	failed, err := c.waitJob(ctx, namespace, job)
-	if err != nil {
-		return jobResult{err: err}
+	condition, waitErr := c.waitJob(ctx, namespace, job)
+	result := jobResult{condition: condition, err: waitErr}
+	if !test.caseJob {
+		if waitErr != nil {
+			return result
+		}
+		result.err = jobFailure(condition)
+	} else {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer stop()
 	}
 	pod, err := c.workloadPod(ctx, namespace, job)
 	if err != nil {
-		return jobResult{err: errors.Join(failed, err)}
+		result.err = errors.Join(result.err, err)
+		return result
 	}
 	if pod == nil {
-		return jobResult{err: errors.Join(failed, errors.New("missing test Pod"))}
+		if test.Report != "" || condition != nil && condition.Type == batch.JobComplete {
+			result.err = errors.Join(result.err, errors.New("missing test Pod"))
+		}
+		return result
 	}
 	container := test.testContainer()
 	result.observePod(pod, container)
-	result.err = errors.Join(failed, c.saveLogs(ctx, namespace, pod.Name, container, filepath.Join(output, job.Name+".log")))
-	terminated := containerTermination(pod, container)
+	state := containerState(pod, container)
+	if !test.caseJob || state != nil && (state.Running != nil || state.Terminated != nil) {
+		result.err = errors.Join(result.err, c.saveLogs(ctx, namespace, pod.Name, container, filepath.Join(output, job.Name+".log")))
+	}
+	var terminated *core.ContainerStateTerminated
+	if state != nil {
+		terminated = state.Terminated
+	}
 	if terminated == nil {
-		result.err = errors.Join(result.err, errors.New("missing test container termination status"))
+		if test.Report != "" || condition != nil && condition.Type == batch.JobComplete {
+			result.err = errors.Join(result.err, errors.New("missing test container termination status"))
+		}
 		return result
 	}
 	result.exitCode = &terminated.ExitCode
-	if terminated.ExitCode != 0 && failed == nil {
+	if !test.caseJob && terminated.ExitCode != 0 && jobFailure(condition) == nil {
 		result.err = errors.Join(result.err, fmt.Errorf("test container exited %s", strconv.Itoa(int(terminated.ExitCode))))
+	}
+	if test.Report == "" {
+		return result
 	}
 	if terminated.Message != "" {
 		result.err = errors.Join(result.err, os.WriteFile(filepath.Join(output, job.Name+reportExtension(test.Report)), []byte(terminated.Message), 0600))
@@ -249,30 +287,36 @@ func (c cluster) collectJob(ctx context.Context, namespace string, job *batch.Jo
 	return result
 }
 
-func (c cluster) waitJob(ctx context.Context, namespace string, job *batch.Job) (failed, err error) {
+func (c cluster) waitJob(ctx context.Context, namespace string, job *batch.Job) (terminal *batch.JobCondition, err error) {
 	err = wait.PollUntilContextCancel(ctx, 250*time.Millisecond, true, func(ctx context.Context) (bool, error) {
-		current, err := c.batch.Jobs(namespace).Get(ctx, job.Name, meta.GetOptions{})
-		if err != nil {
-			return false, err
-		}
-		if current.UID != job.UID {
-			return false, errors.New("test Job changed identity")
-		}
-		for _, condition := range current.Status.Conditions {
-			if condition.Status != core.ConditionTrue {
-				continue
-			}
-			switch condition.Type {
-			case batch.JobComplete:
-				return true, nil
-			case batch.JobFailed:
-				failed = fmt.Errorf("Job failed (%s): %s", condition.Reason, condition.Message)
-				return true, nil
-			}
-		}
-		return false, nil
+		var err error
+		terminal, err = c.jobCondition(ctx, namespace, job)
+		return terminal != nil, err
 	})
-	return failed, err
+	return terminal, err
+}
+
+func (c cluster) jobCondition(ctx context.Context, namespace string, job *batch.Job) (*batch.JobCondition, error) {
+	current, err := c.batch.Jobs(namespace).Get(ctx, job.Name, meta.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if current.UID != job.UID {
+		return nil, errors.New("test Job changed identity")
+	}
+	for _, condition := range current.Status.Conditions {
+		if condition.Status == core.ConditionTrue && (condition.Type == batch.JobComplete || condition.Type == batch.JobFailed) {
+			return &condition, nil
+		}
+	}
+	return nil, nil
+}
+
+func jobFailure(condition *batch.JobCondition) error {
+	if condition != nil && condition.Type == batch.JobFailed {
+		return fmt.Errorf("Job failed (%s): %s", condition.Reason, condition.Message)
+	}
+	return nil
 }
 
 func (c cluster) workloadPod(ctx context.Context, namespace string, job *batch.Job) (*core.Pod, error) {
@@ -291,9 +335,16 @@ func (c cluster) workloadPod(ctx context.Context, namespace string, job *batch.J
 }
 
 func containerTermination(pod *core.Pod, name string) *core.ContainerStateTerminated {
+	if state := containerState(pod, name); state != nil {
+		return state.Terminated
+	}
+	return nil
+}
+
+func containerState(pod *core.Pod, name string) *core.ContainerState {
 	for _, status := range pod.Status.ContainerStatuses {
 		if status.Name == name {
-			return status.State.Terminated
+			return &status.State
 		}
 	}
 	return nil

@@ -1,0 +1,159 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"k8s.io/apimachinery/pkg/types"
+)
+
+type caseReply struct {
+	Handle *caseJobHandle `json:"handle,omitempty"`
+	Result *caseJobResult `json:"result,omitempty"`
+	Error  string         `json:"error,omitempty"`
+}
+
+func (s *caseSession) serve() (string, func(), error) {
+	// Unix sockets have short paths on macOS. MkdirTemp keeps the socket private.
+	dir, err := os.MkdirTemp("/tmp", "peira-case-")
+	if err != nil {
+		return "", nil, err
+	}
+	path := filepath.Join(dir, "control.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		os.RemoveAll(dir)
+		return "", nil, err
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /start", func(w http.ResponseWriter, r *http.Request) {
+		var request caseJobRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&request); err != nil {
+			writeCaseReply(w, caseReply{}, err)
+			return
+		}
+		handle, err := s.start(request)
+		writeCaseReply(w, caseReply{Handle: &handle}, err)
+	})
+	mux.HandleFunc("POST /await", func(w http.ResponseWriter, r *http.Request) {
+		var handle caseJobHandle
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&handle); err != nil {
+			writeCaseReply(w, caseReply{}, err)
+			return
+		}
+		result, err := s.await(r.Context(), handle)
+		writeCaseReply(w, caseReply{Result: &result}, err)
+	})
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return s.ctx }}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = server.Serve(listener)
+	}()
+	return path, func() {
+		_ = server.Close()
+		<-done
+		_ = os.RemoveAll(dir)
+	}, nil
+}
+
+func writeCaseReply(w http.ResponseWriter, reply caseReply, err error) {
+	if err != nil {
+		reply = caseReply{Error: err.Error()}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(reply)
+}
+
+func runJobCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	const usage = "usage: peira job start [--container NAME] [--report junit|ctrf] [--evidence] [--events test2json] < manifest.yaml or peira job await NAME UID"
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
+		fmt.Fprintln(stdout, usage)
+		return nil
+	}
+	var request any
+	switch args[0] {
+	case "start":
+		var start caseJobRequest
+		flags := flag.NewFlagSet("peira job start", flag.ContinueOnError)
+		flags.SetOutput(stderr)
+		flags.StringVar(&start.Container, "container", "", "container to observe")
+		flags.StringVar(&start.Report, "report", "", "optional junit or ctrf report")
+		flags.BoolVar(&start.Evidence, "evidence", false, "collect files in PEIRA_EVIDENCE_DIR")
+		flags.StringVar(&start.Events, "events", "", "optional test2json live output")
+		if err := flags.Parse(args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New(usage)
+		}
+		const manifestLimit = 2 << 20
+		manifest, err := io.ReadAll(io.LimitReader(stdin, manifestLimit+1))
+		if err != nil {
+			return err
+		}
+		if len(manifest) > manifestLimit {
+			return errors.New("Job manifest exceeds 2 MiB")
+		}
+		start.Manifest = manifest
+		request = start
+	case "await":
+		if len(args) != 3 || args[1] == "" || args[2] == "" {
+			return errors.New("usage: peira job await NAME UID")
+		}
+		request = caseJobHandle{Name: args[1], UID: types.UID(args[2])}
+	default:
+		return errors.New(usage)
+	}
+	socket := os.Getenv("PEIRA_CASE_SOCKET")
+	if socket == "" {
+		return errors.New("peira job requires an active case driver")
+	}
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://peira/"+args[0], bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	dialer := net.Dialer{}
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, "unix", socket)
+	}}
+	defer transport.CloseIdleConnections()
+	response, err := (&http.Client{Transport: transport}).Do(httpRequest)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	var reply caseReply
+	if err := json.NewDecoder(response.Body).Decode(&reply); err != nil {
+		return err
+	}
+	if reply.Error != "" {
+		return errors.New(reply.Error)
+	}
+	encoder := json.NewEncoder(stdout)
+	if args[0] == "start" && reply.Handle != nil {
+		return encoder.Encode(reply.Handle)
+	}
+	if args[0] == "await" && reply.Result != nil {
+		return encoder.Encode(reply.Result)
+	}
+	return errors.New("case driver received an incomplete response")
+}

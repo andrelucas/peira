@@ -16,6 +16,7 @@ import (
 )
 
 type config struct {
+	root         string
 	DefaultGroup string            `yaml:"defaultGroup"`
 	Concurrency  int               `yaml:"concurrency"`
 	Timeout      time.Duration     `yaml:"timeout"`
@@ -37,16 +38,19 @@ type testConfig struct {
 	Pod       string   `yaml:"pod"`
 	Container string   `yaml:"container"`
 	Inventory string   `yaml:"inventory"`
+	Driver    []string `yaml:"driver"`
+	Renderer  []string `yaml:"fixtureRenderer"`
 
 	podTemplate  *core.PodTemplateSpec
 	selection    *testSelection
 	fixtureHash  string
 	templateHash string
 	replay       *replayPlan
+	caseJob      bool
 }
 
 func loadConfig(root string) (config, error) {
-	cfg := config{Concurrency: 1, Timeout: 3 * time.Minute}
+	cfg := config{root: root, Concurrency: 1, Timeout: 3 * time.Minute}
 	path := filepath.Join(root, ".peira", "config.yaml")
 	file, err := os.Open(path)
 	if err != nil {
@@ -78,12 +82,20 @@ func loadConfig(root string) (config, error) {
 		}
 		seen[test.Name] = true
 		defaultGroupExists = defaultGroupExists || slices.Contains(test.Groups, cfg.DefaultGroup)
-		if test.Pod == "" {
+		if len(test.Driver) != 0 {
+			if test.Driver[0] == "" || test.Image != "" || len(test.Command) != 0 || test.Pod != "" || test.Container != "" ||
+				test.Inventory != "" || test.Events != "" || test.Evidence {
+				return cfg, fmt.Errorf("test %q must configure only a case driver and case-level settings", test.Name)
+			}
+		} else if test.Pod == "" {
 			if strings.TrimSpace(test.Image) == "" || len(test.Command) == 0 || test.Command[0] == "" || test.Container != "" {
 				return cfg, fmt.Errorf("test %q requires an image and command, or a Pod file", test.Name)
 			}
 		} else if !filepath.IsLocal(test.Pod) || test.Pod == "." || test.Image != "" || len(test.Command) > 0 {
 			return cfg, fmt.Errorf("test %q must specify a source-relative Pod file or inline image and command", test.Name)
+		}
+		if len(test.Renderer) != 0 && (len(test.Driver) == 0 || test.Renderer[0] == "" || test.Fixture != "") {
+			return cfg, fmt.Errorf("test %q requires a case driver and a single fixture source to use fixtureRenderer", test.Name)
 		}
 		if test.Report != "junit" && test.Report != "ctrf" {
 			return cfg, fmt.Errorf("test %q requires report format junit or ctrf", test.Name)
@@ -102,6 +114,13 @@ func loadConfig(root string) (config, error) {
 		return cfg, fmt.Errorf("default group %q has no tests", cfg.DefaultGroup)
 	}
 	return cfg, nil
+}
+
+func (test testConfig) fixtureName() string {
+	if len(test.Renderer) != 0 {
+		return "fixture"
+	}
+	return test.Fixture
 }
 
 func selectTests(cfg config, group, filter, label string) ([]testConfig, error) {

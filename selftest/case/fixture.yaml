@@ -1,0 +1,77 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: case-config
+data:
+  endpoint: http://case-fixture.CASE_NAMESPACE:8080
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: case-worker
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: case-state
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 32Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: case-fixture
+spec:
+  selector:
+    app: case-fixture
+  ports:
+    - port: 8080
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: case-fixture
+spec:
+  serviceName: case-fixture
+  replicas: 1
+  selector:
+    matchLabels:
+      app: case-fixture
+  template:
+    metadata:
+      labels:
+        app: case-fixture
+    spec:
+      terminationGracePeriodSeconds: 1
+      automountServiceAccountToken: false
+      containers:
+        - name: fixture
+          image: peira-selftest:case-v1
+          args: [case-fixture]
+          readinessProbe:
+            httpGet:
+              path: /pod
+              port: 8080
+            periodSeconds: 1
+          env:
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          volumeMounts:
+            - {name: state, mountPath: /state}
+            - {name: config, mountPath: /case-config, readOnly: true}
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: case-state
+        - name: config
+          configMap:
+            name: case-config

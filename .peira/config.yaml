@@ -90,3 +90,23 @@ tests:
     report: junit
     events: test2json
     evidence: true
+  - name: case/continuity
+    groups: [case]
+    fixtureRenderer: [selftest/peira-case, render]
+    driver: [selftest/peira-case, drive]
+    report: junit
+  - name: case/continuity-peer
+    groups: [case]
+    fixtureRenderer: [selftest/peira-case, render]
+    driver: [selftest/peira-case, drive]
+    report: junit
+  - name: case/cancel
+    groups: [case-cancel]
+    fixtureRenderer: [selftest/peira-case, render]
+    driver: [selftest/peira-case, cancel]
+    report: junit
+  - name: case/render-error
+    groups: [case-render-error]
+    fixtureRenderer: [selftest/peira-case, render-error]
+    driver: [selftest/peira-case, drive]
+    report: junit

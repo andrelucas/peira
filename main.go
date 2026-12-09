@@ -23,7 +23,12 @@ import (
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := runCLI(ctx, os.Args[1:], ".", os.Stdout, os.Stderr)
+	var err error
+	if len(os.Args) > 1 && os.Args[1] == "job" {
+		err = runJobCLI(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
+	} else {
+		err = runCLI(ctx, os.Args[1:], ".", os.Stdout, os.Stderr)
+	}
 	cancel()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -84,6 +89,7 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		tests = []testConfig{cfg.Tests[index]}
 	}
 	fixtures := map[string]string{}
+	needsKapp := false
 	for i := range tests {
 		test := &tests[i]
 		if test.Pod != "" {
@@ -94,9 +100,11 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		if err := test.loadSelection(root, *rootName); err != nil {
 			return fmt.Errorf("test %q inventory %q: %w", test.Name, test.Inventory, err)
 		}
-		test.templateHash, err = test.templateFingerprint()
-		if err != nil {
-			return fmt.Errorf("fingerprint test %q template: %w", test.Name, err)
+		if len(test.Driver) == 0 {
+			test.templateHash, err = test.templateFingerprint()
+			if err != nil {
+				return fmt.Errorf("fingerprint test %q template: %w", test.Name, err)
+			}
 		}
 		if test.Fixture != "" {
 			digest, ok := fixtures[test.Fixture]
@@ -109,13 +117,14 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 			}
 			test.fixtureHash = digest
 		}
+		needsKapp = needsKapp || test.fixtureName() != ""
 		if *replay != "" {
 			if err := test.loadReplay(*replay, *rootName); err != nil {
 				return fmt.Errorf("replay from %q: %w", *replay, err)
 			}
 		}
 	}
-	if len(fixtures) > 0 {
+	if needsKapp {
 		if _, err := exec.LookPath("kapp"); err != nil {
 			return fmt.Errorf("selected fixtures require kapp: %w", err)
 		}
@@ -152,20 +161,21 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 
 type workloadResult struct {
 	jobIdentity
-	Name           string         `json:"name"`
-	Namespace      string         `json:"namespace,omitempty"`
-	Format         string         `json:"format"`
-	Status         string         `json:"status"`
-	Reason         string         `json:"reason,omitempty"`
-	ExitCode       *int32         `json:"exitCode,omitempty"`
-	Admitted       int64          `json:"admitted,omitempty"`
-	Finished       int64          `json:"finished,omitempty"`
-	FirstFailure   *liveFailure   `json:"firstFailure,omitempty"`
-	Selection      *testSelection `json:"selection,omitempty"`
-	ArtifactDir    string         `json:"artifactDir,omitempty"`
-	Fixture        string         `json:"fixture,omitempty"`
-	FixtureSHA256  string         `json:"fixtureSha256,omitempty"`
-	TemplateSHA256 string         `json:"templateSha256,omitempty"`
+	Name           string          `json:"name"`
+	Namespace      string          `json:"namespace,omitempty"`
+	Format         string          `json:"format"`
+	Status         string          `json:"status"`
+	Reason         string          `json:"reason,omitempty"`
+	ExitCode       *int32          `json:"exitCode,omitempty"`
+	Admitted       int64           `json:"admitted,omitempty"`
+	Finished       int64           `json:"finished,omitempty"`
+	FirstFailure   *liveFailure    `json:"firstFailure,omitempty"`
+	Selection      *testSelection  `json:"selection,omitempty"`
+	ArtifactDir    string          `json:"artifactDir,omitempty"`
+	Fixture        string          `json:"fixture,omitempty"`
+	FixtureSHA256  string          `json:"fixtureSha256,omitempty"`
+	TemplateSHA256 string          `json:"templateSha256,omitempty"`
+	Jobs           []caseJobResult `json:"jobs,omitempty"`
 }
 
 type completion struct {
@@ -190,7 +200,7 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 	for i, test := range tests {
 		workloads[i] = workloadResult{
 			Name: test.Name, Format: test.Report, Selection: test.selection,
-			Fixture: test.Fixture, FixtureSHA256: test.fixtureHash, TemplateSHA256: test.templateHash,
+			Fixture: test.fixtureName(), FixtureSHA256: test.fixtureHash, TemplateSHA256: test.templateHash,
 		}
 		if test.replay != nil {
 			report.Results.Extra["replayOf"] = test.replay.runID
@@ -251,6 +261,10 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 		}
 		workload := &workloads[event.index]
 		workload.jobIdentity = result.identity
+		workload.Jobs = result.jobs
+		if result.fixtureHash != "" {
+			workload.FixtureSHA256 = result.fixtureHash
+		}
 		workload.Namespace, workload.Status, workload.ExitCode = event.namespace, strings.ToLower(status), result.exitCode
 		workload.Admitted, workload.Finished, workload.FirstFailure = event.admitted, event.finished, result.firstFailure
 		if result.err != nil {
@@ -287,8 +301,10 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 			print("START    %s  %s\n", test.Name, namespace.Name)
 			active++
 			go func() {
-				event.result = c.runTest(ctx, cfg, namespace.Name, test, testDir, func(failure *liveFailure) {
-					closeAdmission()
+				onFailure := func(failure *liveFailure) {
+					if len(test.Driver) == 0 {
+						closeAdmission()
+					}
 					name := failure.Test
 					if failure.Package != "" {
 						name = failure.Package + " " + name
@@ -298,10 +314,17 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 						output += "\n"
 					}
 					print("LIVE FAIL %s  job=%s/%s pod=%s  %s\n%s", test.Name, namespace.Name, failure.Job, failure.Pod, name, output)
-				})
+				}
+				fixture := test.Fixture
+				if len(test.Driver) != 0 {
+					event.result = c.runCase(ctx, cfg, namespace.Name, test, testDir, onFailure)
+					fixture = event.result.fixture
+				} else {
+					event.result = c.runTest(ctx, cfg, namespace.Name, test, testDir, onFailure)
+				}
 				finished <- event
 				cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(parent), 60*time.Second)
-				event.cleanupErr = c.cleanup(cleanupCtx, namespace, test.Fixture, testDir)
+				event.cleanupErr = c.cleanup(cleanupCtx, namespace, fixture, testDir)
 				stop()
 				event.cleaned, event.finished = true, time.Now().UnixMilli()
 				finished <- event
