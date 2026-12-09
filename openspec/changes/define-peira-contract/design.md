@@ -2,7 +2,7 @@
 
 ## Context
 
-Sirocco’s Kubernetes smoke check and KV deployment check are reference workloads for design and acceptance. The smoke check exercises disposable namespaces and failure handling. The KV check adds service dependencies and persistence across a restart. An unrelated example project will exercise the same public interface.
+Peira’s bundled smoke, parallel, and failure-control tests are reference workloads for design and acceptance. They exercise disposable namespaces, service dependencies, and failure handling through the public interface.
 
 ## Goal
 
@@ -32,7 +32,7 @@ These are discussion points for the run lifecycle. Agreed guarantees belong in t
 | Test assertion fails or the workload cannot start | The caller can identify which occurred from the reported outcome and retained diagnostics. |
 | Setup fails partway through, a run times out, or a caller cancels | The reported outcome identifies the cause and records which resources Peira reclaimed or could not reclaim. |
 | Concurrent runs share one cluster | Each run uses its own test state and evidence. Cancelling or cleaning up one lets the other continue. |
-| Stateful Sirocco fixture restarts during a test | The test can verify persistence across the restart and its evidence remains available after teardown. |
+| A stateful fixture restarts during a test | The test can verify persistence across the restart and its evidence remains available after teardown. |
 
 ## Open questions
 

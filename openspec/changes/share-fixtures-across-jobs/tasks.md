@@ -11,4 +11,4 @@
 ## 2. Acceptance
 
 - [x] 2.1 Run a Peira self-test against a rendered PVC-backed fixture. Pass a handle from a raw seed Job into a runtime read Job after fixture Pod replacement, check the original PVC UID, and retain the structured case verdict.
-- [x] 2.2 Record how the Sirocco maintainer can run the KV acceptance case with the same interface and inspect the resulting evidence.
+- [x] 2.2 Document how to run Peira's continuity self-test and inspect the resulting evidence.

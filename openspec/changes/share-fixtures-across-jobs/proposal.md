@@ -2,7 +2,7 @@
 
 ## Why
 
-A stateful test may need to change a running fixture between Kubernetes Jobs or while one is active. Sirocco's KV continuity check needs a handle issued before a Pod replacement and a fresh client Job to use that handle after replacement on the same storage claim.
+A stateful test may need to change a running fixture between Kubernetes Jobs or while one is active. A continuity test can issue a handle before a Pod replacement and use it from a fresh client Job after replacement on the same storage claim.
 
 ## What Changes
 
@@ -24,4 +24,4 @@ None.
 
 ## Impact
 
-Peira owns case admission, namespace allocation, fixture deployment, Job creation and observation, evidence collection, and cleanup. Project code owns fixture rendering, the order of operations, the meaning of data passed between Jobs, fixture mutations, and the structured case verdict. The existing single-Job workflow remains available, including for independent Testbed Jobs.
+Peira owns case admission, namespace allocation, fixture deployment, Job creation and observation, evidence collection, and cleanup. Project code owns fixture rendering, the order of operations, the meaning of data passed between Jobs, fixture mutations, and the structured case verdict. The existing single-Job workflow remains available.

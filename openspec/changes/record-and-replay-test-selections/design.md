@@ -2,7 +2,7 @@
 
 ## Context
 
-Peira already owns Job execution and combines JUnit or CTRF reports. Projects such as Sirocco list top-level tests when they compile a test binary and can check the raw event streams against that list.
+Peira already owns Job execution and combines JUnit or CTRF reports. A project can list top-level tests when it compiles a test binary and check the raw event streams against that list.
 
 ## Goals
 

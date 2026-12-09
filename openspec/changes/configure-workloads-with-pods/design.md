@@ -2,7 +2,7 @@
 
 ## Context
 
-Peira currently builds a one-container Pod template for each Job. Sirocco and other projects already describe richer test execution settings using Kubernetes objects.
+Peira currently builds a one-container Pod template for each Job. Projects can describe richer test execution settings using Kubernetes objects.
 
 ## Decisions
 

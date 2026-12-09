@@ -2,7 +2,7 @@
 
 ## Why
 
-Sirocco needs a practical way to run tests on Kubernetes, and the same tool should work for other projects. Recording Peira’s public contracts during direct development will give a future independent builder a starting point.
+Peira gives projects a common way to run tests on Kubernetes. Recording Peira’s public contracts during direct development will give a future independent builder a starting point.
 
 ## What Changes
 
@@ -21,4 +21,4 @@ Sirocco needs a practical way to run tests on Kubernetes, and the same tool shou
 
 ## Impact
 
-The contract will govern what test authors supply, what Kubernetes environment operators provide, and what a caller can observe from a run. Sirocco is an intended consumer of the public interface.
+The contract will govern what test authors supply, what Kubernetes environment operators provide, and what a caller can observe from a run.

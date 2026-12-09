@@ -73,14 +73,14 @@ Use `driver` when a test needs several Jobs against the same fixture. `peira run
 
 ```yaml
 tests:
-  - name: integration/kv-continuity
-    groups: [kv]
-    fixtureRenderer: [./integration/case-driver, render]
-    driver: [./integration/case-driver, run]
+  - name: case/continuity
+    groups: [case]
+    fixtureRenderer: [selftest/peira-case, render]
+    driver: [selftest/peira-case, drive]
     report: junit
 ```
 
-A `fixtureRenderer` command runs from the source root after allocation. It gets `PEIRA_NAMESPACE` and writes ordinary Kubernetes YAML to stdout. It can embed the assigned namespace in application config, such as `pd.<namespace>:2379`. Peira sends the successful render to kapp before starting the driver. A case can use a static `fixture` from the config in place of `fixtureRenderer`.
+A `fixtureRenderer` command runs from the source root after allocation. It gets `PEIRA_NAMESPACE` and writes ordinary Kubernetes YAML to stdout. It can embed the assigned namespace in application config, such as `case-fixture.<namespace>:8080`. Peira sends the successful render to kapp before starting the driver. A case can use a static `fixture` from the config in place of `fixtureRenderer`.
 
 The driver receives `PEIRA_NAMESPACE`, `PEIRA_CONTEXT`, and `PEIRA_KUBECONFIG` when the caller supplied an explicit kubeconfig path. Standard kubeconfig environment and defaults are inherited. `PEIRA_BIN` points to the running Peira executable. Its `job` commands connect to the supervising case through a private local Unix socket inherited from the driver environment.
 
@@ -96,7 +96,7 @@ The driver receives `PEIRA_NAMESPACE`, `PEIRA_CONTEXT`, and `PEIRA_KUBECONFIG` w
 
 The driver writes the case's JUnit or CTRF report to `PEIRA_REPORT_PATH`. It can use the observed Job exit status and log to make assertions. Peira records each Job separately under `results.extra.workloads[].jobs`. Job collection and cleanup errors affect the case verdict.
 
-For the Sirocco KV flow, submit the existing `seed` Job object, await it, and read the handle from its log. Replace the KV Pod and check the PVC UID in the case driver. Submit the `read` Job with the old handle in its environment, then record the continuity assertion in the case report. If a Job must overlap the replacement, start it, wait for the test's readiness signal, replace the Pod, and then await that Job. The [self-test driver](selftest/case/main.go) exercises both sequences.
+In Peira’s continuity self-test, the driver awaits the `seed` Job and reads a handle from its log. It starts an overlapping Job, waits for its readiness signal, replaces the fixture Pod, and awaits the overlapping Job. A fresh `read` Job receives the original handle in its environment. The driver checks that the handle still works and the PVC UID stayed the same, then writes the case report. [Self-test driver](selftest/case/main.go)
 
 ## Self-tests
 

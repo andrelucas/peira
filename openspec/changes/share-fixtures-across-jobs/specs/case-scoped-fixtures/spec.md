@@ -13,7 +13,7 @@ Peira SHALL provision one disposable namespace per admitted case, deploy its kap
 #### Scenario: Render application config with the assigned namespace
 
 - **WHEN** a case uses a caller-provided fixture renderer
-- **THEN** Peira supplies the final case namespace before deployment, so the renderer can embed an address such as `pd.<namespace>:2379` in the application configuration
+- **THEN** Peira supplies the final case namespace before deployment, so the renderer can embed an address such as `case-fixture.<namespace>:8080` in the application configuration
 - **AND** Peira supplies the rendered manifests to kapp and waits for readiness before admitting Jobs
 
 #### Scenario: Fixture rendering fails
@@ -21,10 +21,10 @@ Peira SHALL provision one disposable namespace per admitted case, deploy its kap
 - **WHEN** the renderer fails after Peira has allocated the namespace
 - **THEN** Peira reports the setup failure, discards any partial render output, and attempts namespace cleanup
 
-#### Scenario: Replace KV between two Jobs
+#### Scenario: Replace a fixture Pod between two Jobs
 
-- **WHEN** the case awaits `seed`, reads its output, replaces its own KV Pod, and starts `read` with the original handle
-- **THEN** both Jobs run in the same namespace against the same fixture deployment and the case can check that the KV Pod UID changed, the PVC UID stayed the same, and read continuity holds
+- **WHEN** the case awaits `seed`, reads its output, replaces its own fixture Pod, and starts `read` with the original handle
+- **THEN** both Jobs run in the same namespace against the same fixture deployment and the case can check that the fixture Pod UID changed, the PVC UID stayed the same, and the original handle can still be used to read
 
 [Peira PVC continuity self-test](../../../../../selftest/case/main.go)
 

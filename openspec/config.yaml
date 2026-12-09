@@ -4,7 +4,7 @@ context: |
   Language: English
   All artifacts must be written in English.
   Keep OpenSpec structural headings and SHALL/MUST keywords in English.
-  Peira is a Kubernetes-based testing tool for multiple projects, with Sirocco as an intended user. The core workflow must be usable without a subscription.
+  Peira is a standalone Kubernetes-based testing tool. Use Peira's own fixtures and self-tests in public examples. The core workflow must be usable without a subscription.
   Direct development is the default. Implementation begins after the user explicitly says to build.
   During direct development, update the affected contracts and acceptance scenarios as part of each change to public behavior. These records are the basis for a future independent build.
 

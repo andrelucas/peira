@@ -2,7 +2,7 @@
 
 ## Context
 
-Peira already allocates one namespace per selected test and owns teardown in the scheduler. Its workload method deploys the fixture, starts one Job named `test`, and collects the Job's final report. Sirocco's KV driver renders a namespace-qualified PD address, builds ordinary Job objects, and extracts `open_attempt` from a Job's output to pass to another Job. See [Peira's workload runner](../../../kubernetes.go) and [Sirocco's KV driver](../../../../sirocco/sirocco/integration/kubernetes/kv.py).
+Peira already allocates one namespace per selected test and owns teardown in the scheduler. Its single-Job runner deploys the fixture, starts one Job named `test`, and collects the Job's final report. The bundled continuity case renders a namespace-qualified service address and passes a handle from a seed Job to a read Job. [Workload runner](../../../kubernetes.go) · [Continuity self-test](../../../selftest/case/main.go)
 
 ## Goals
 
@@ -26,7 +26,7 @@ The supported Job shape is one non-retrying worker Pod, with optional init conta
 
 ## Lifecycle
 
-Admission holds a slot from namespace creation through cleanup verification. Peira supplies the namespace to the renderer and deploys the resulting fixture with kapp before opening Job operations. A renderer failure ends setup and triggers namespace cleanup. Fixture replacement is an operation in the project's test code. In the acceptance case, Kubernetes replaces the KV Pod and the project observes the replacement Pod UID and unchanged PVC UID.
+Admission holds a slot from namespace creation through cleanup verification. Peira supplies the namespace to the renderer and deploys the resulting fixture with kapp before opening Job operations. A renderer failure ends setup and triggers namespace cleanup. Fixture replacement is an operation in the project's test code. In the acceptance case, Kubernetes replaces the fixture Pod and the driver observes the replacement Pod UID and unchanged PVC UID.
 
 On case completion, failure, or handled cancellation, stop taking new Job requests and account for every Job already started. Give collectors a bounded window to copy available evidence while Pods still exist. Resolve remaining Jobs, then run fixture cleanup once through the case owner and verify removal of the original namespace. An active Job left unfinished when the case closes is recorded as such. A driver exit code by itself cannot supply a passing result for the case.
 
