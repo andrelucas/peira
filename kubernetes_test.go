@@ -53,9 +53,17 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 		t.Fatal(err)
 	}
 	if live {
+		root := t.TempDir()
+		writePodFile(t, root, "worker.yaml", examplePod)
 		for i := range tests {
 			if tests[i].Name == "parallel/high-priority" {
 				tests[i].Events = "test2json"
+				tests[i].Pod = "worker.yaml"
+				tests[i].Container = "worker"
+				tests[i].Image, tests[i].Command = "", nil
+				if err := tests[i].loadPod(root); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 	}
@@ -79,6 +87,9 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 	emitLive := make(chan struct{})
 	client := &http.Client{Transport: testTransport(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Query().Get("follow") == "true" {
+			if container := req.URL.Query().Get("container"); container != "worker" {
+				t.Errorf("live log container = %q, want worker", container)
+			}
 			select {
 			case <-emitLive:
 			case <-req.Context().Done():
@@ -147,10 +158,12 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 			}
 			job.UID = types.UID(ns + "-job")
 			jobs[ns] = job
-			for _, env := range job.Spec.Template.Spec.Containers[0].Env {
-				if env.Name == "PEIRA_TEST_ID" {
-					selected[ns] = env.Value
-					started <- admission{ns, env.Value}
+			for _, container := range job.Spec.Template.Spec.Containers {
+				for _, env := range container.Env {
+					if env.Name == "PEIRA_TEST_ID" {
+						selected[ns] = env.Value
+						started <- admission{ns, env.Value}
+					}
 				}
 			}
 			write(job)
@@ -163,20 +176,24 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 		case len(parts) == 5 && parts[4] == "pods":
 			ns := parts[3]
 			job := jobs[ns]
+			test := byName[selected[ns]]
 			controller := true
 			var message string
-			if byName[selected[ns]].Report == "junit" {
+			if test.Report == "junit" {
 				message = `<testsuite tests="1"><testcase name="probe" time="0.1"/></testsuite>`
 			} else {
 				message = `{"reportFormat":"CTRF","specVersion":"0.3.0","results":{"tool":{"name":"selftest"},"summary":{"tests":1,"passed":1},"tests":[{"name":"probe","status":"passed","duration":100}]}}`
 			}
 			write(core.PodList{Items: []core.Pod{{
 				ObjectMeta: meta.ObjectMeta{Name: "test-pod", UID: types.UID(ns + "-pod"), OwnerReferences: []meta.OwnerReference{{UID: job.UID, Controller: &controller}}},
-				Status: core.PodStatus{ContainerStatuses: []core.ContainerStatus{{Name: "test", State: core.ContainerState{
+				Status: core.PodStatus{ContainerStatuses: []core.ContainerStatus{{Name: test.testContainer(), State: core.ContainerState{
 					Terminated: &core.ContainerStateTerminated{Message: message},
 				}}}},
 			}}})
 		case len(parts) == 7 && parts[4] == "pods" && parts[6] == "log":
+			if container, want := req.URL.Query().Get("container"), byName[selected[parts[3]]].testContainer(); container != want {
+				t.Errorf("terminal log container = %q, want %q", container, want)
+			}
 			recorder.Header().Set("Content-Type", "text/plain")
 			_, _ = io.WriteString(recorder, "fixture test log\n")
 		default:

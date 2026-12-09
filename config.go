@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+	core "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -23,16 +24,20 @@ type config struct {
 }
 
 type testConfig struct {
-	Name     string   `yaml:"name"`
-	Groups   []string `yaml:"groups"`
-	Labels   []string `yaml:"labels"`
-	Priority int      `yaml:"priority"`
-	Fixture  string   `yaml:"fixture"`
-	Image    string   `yaml:"image"`
-	Command  []string `yaml:"command"`
-	Report   string   `yaml:"report"`
-	Events   string   `yaml:"events"`
-	Evidence bool     `yaml:"evidence"`
+	Name      string   `yaml:"name"`
+	Groups    []string `yaml:"groups"`
+	Labels    []string `yaml:"labels"`
+	Priority  int      `yaml:"priority"`
+	Fixture   string   `yaml:"fixture"`
+	Image     string   `yaml:"image"`
+	Command   []string `yaml:"command"`
+	Report    string   `yaml:"report"`
+	Events    string   `yaml:"events"`
+	Evidence  bool     `yaml:"evidence"`
+	Pod       string   `yaml:"pod"`
+	Container string   `yaml:"container"`
+
+	podTemplate *core.PodTemplateSpec
 }
 
 func loadConfig(root string) (config, error) {
@@ -68,8 +73,12 @@ func loadConfig(root string) (config, error) {
 		}
 		seen[test.Name] = true
 		defaultGroupExists = defaultGroupExists || slices.Contains(test.Groups, cfg.DefaultGroup)
-		if strings.TrimSpace(test.Image) == "" || len(test.Command) == 0 || test.Command[0] == "" {
-			return cfg, fmt.Errorf("test %q requires an image and command", test.Name)
+		if test.Pod == "" {
+			if strings.TrimSpace(test.Image) == "" || len(test.Command) == 0 || test.Command[0] == "" || test.Container != "" {
+				return cfg, fmt.Errorf("test %q requires an image and command, or a Pod file", test.Name)
+			}
+		} else if !filepath.IsLocal(test.Pod) || test.Pod == "." || test.Image != "" || len(test.Command) > 0 {
+			return cfg, fmt.Errorf("test %q must specify a source-relative Pod file or inline image and command", test.Name)
 		}
 		if test.Report != "junit" && test.Report != "ctrf" {
 			return cfg, fmt.Errorf("test %q requires report format junit or ctrf", test.Name)

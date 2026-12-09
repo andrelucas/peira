@@ -56,7 +56,7 @@ func firstGoFailure(input io.Reader) *liveFailure {
 	return nil
 }
 
-func (c cluster) followGoFailure(ctx context.Context, namespace string, job *batch.Job) *liveFailure {
+func (c cluster) followGoFailure(ctx context.Context, namespace string, job *batch.Job, container string) *liveFailure {
 	var failure *liveFailure
 	pods := c.core.Pods(namespace)
 	selector := "batch.kubernetes.io/controller-uid=" + string(job.UID)
@@ -66,7 +66,7 @@ func (c cluster) followGoFailure(ctx context.Context, namespace string, job *bat
 			return false, nil
 		}
 		pod := list.Items[0]
-		stream, err := pods.GetLogs(pod.Name, &core.PodLogOptions{Container: "test", Follow: true}).Stream(ctx)
+		stream, err := pods.GetLogs(pod.Name, &core.PodLogOptions{Container: container, Follow: true}).Stream(ctx)
 		if err != nil {
 			return false, nil
 		}

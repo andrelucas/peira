@@ -21,6 +21,15 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) == 1 {
+		switch args[0] {
+		case "prepare-pod":
+			return os.WriteFile("/setup/marker", []byte("prepared by init"), 0600)
+		case "pod-peer":
+			fmt.Println("peer container output")
+			return nil
+		}
+	}
 	if len(args) == 1 && args[0] == "serve" {
 		marker, err := os.ReadFile("/fixture/marker")
 		if err != nil {
@@ -97,6 +106,25 @@ func check(name string) error {
 		want = "peira-ready " + os.Getenv("PEIRA_NAMESPACE")
 	case "failure", "live-failure":
 		return errors.New("intentional self-test failure")
+	case "pod-template":
+		marker, err := os.ReadFile("/setup/marker")
+		if err != nil {
+			return err
+		}
+		if string(marker) != "prepared by init" {
+			return fmt.Errorf("unexpected init container marker %q", marker)
+		}
+		for key, want := range map[string]string{
+			"POD_TEMPLATE_VALUE": "pod-" + os.Getenv("PEIRA_NAMESPACE"),
+			"POD_CPU_MILLICORES": "25",
+			"POD_TEMPLATE_LABEL": "configured",
+		} {
+			if value := os.Getenv(key); value != want {
+				return fmt.Errorf("%s is %q, want %q", key, value, want)
+			}
+		}
+		fmt.Println("Pod init, environment, label, and resource request verified")
+		return nil
 	default:
 		return fmt.Errorf("unknown self-test %q", name)
 	}

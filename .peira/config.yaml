@@ -75,3 +75,9 @@ tests:
     command: [/selftest, large-report, ctrf]
     report: ctrf
     evidence: true
+  - name: pod/configured
+    groups: [pod]
+    pod: .peira/workload-pod.yaml
+    container: worker
+    report: junit
+    evidence: true

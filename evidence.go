@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,16 +42,34 @@ func reportExtension(format string) string {
 	return ".json"
 }
 
-func addEvidenceStorage(pod *core.PodSpec) {
+func checkEvidenceStorage(pod *core.PodSpec, worker *core.Container) error {
+	collector := func(container core.Container) bool { return container.Name == evidenceContainer }
+	if slices.ContainsFunc(pod.Containers, collector) || slices.ContainsFunc(pod.InitContainers, collector) {
+		return fmt.Errorf("evidence reserves the container name %s", evidenceContainer)
+	}
+	if slices.ContainsFunc(pod.Volumes, func(volume core.Volume) bool { return volume.Name == evidenceContainer }) {
+		return fmt.Errorf("evidence reserves the volume name %s", evidenceContainer)
+	}
+	if slices.ContainsFunc(worker.VolumeMounts, func(mount core.VolumeMount) bool { return filepath.Clean(mount.MountPath) == evidenceDir }) {
+		return fmt.Errorf("evidence reserves the mount path %s in the test container", evidenceDir)
+	}
+	return nil
+}
+
+func addEvidenceStorage(pod *core.PodSpec, testIndex int) {
 	limit := resource.NewQuantity(archiveLimit, resource.BinarySI)
-	const volume = "peira-evidence"
+	const volume = evidenceContainer
 	pod.Volumes = append(pod.Volumes, core.Volume{Name: volume, VolumeSource: core.VolumeSource{
 		EmptyDir: &core.EmptyDirVolumeSource{SizeLimit: limit},
 	}})
-	group := int64(65532)
-	pod.SecurityContext = &core.PodSecurityContext{FSGroup: &group}
-	test := &pod.Containers[0]
-	test.Env = append(test.Env, core.EnvVar{Name: "PEIRA_EVIDENCE_DIR", Value: evidenceDir})
+	if pod.SecurityContext == nil {
+		pod.SecurityContext = &core.PodSecurityContext{}
+	}
+	if pod.SecurityContext.FSGroup == nil {
+		group := int64(65532)
+		pod.SecurityContext.FSGroup = &group
+	}
+	test := &pod.Containers[testIndex]
 	test.VolumeMounts = append(test.VolumeMounts, core.VolumeMount{Name: volume, MountPath: evidenceDir})
 	pod.Containers = append(pod.Containers, core.Container{
 		Name: evidenceContainer, Image: evidenceImage,
@@ -59,7 +78,8 @@ func addEvidenceStorage(pod *core.PodSpec) {
 	})
 }
 
-func (c cluster) collectEvidenceJob(ctx context.Context, namespace string, job *batch.Job, format, output string) jobResult {
+func (c cluster) collectEvidenceJob(ctx context.Context, namespace string, job *batch.Job, test testConfig, output string) jobResult {
+	container := test.testContainer()
 	var observed *core.Pod
 	waitErr := wait.PollUntilContextCancel(ctx, 250*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		pod, err := c.workloadPod(ctx, namespace, job)
@@ -70,7 +90,7 @@ func (c cluster) collectEvidenceJob(ctx context.Context, namespace string, job *
 			return false, errors.New("test Pod changed identity before evidence collection")
 		}
 		observed = pod
-		return testTermination(pod) != nil || pod.Status.Phase == core.PodFailed, nil
+		return containerTermination(pod, container) != nil || pod.Status.Phase == core.PodFailed, nil
 	})
 	result := jobResult{}
 	if waitErr != nil {
@@ -90,7 +110,7 @@ func (c cluster) collectEvidenceJob(ctx context.Context, namespace string, job *
 		result.err = errors.Join(result.err, errors.New("test Pod changed identity before evidence collection"))
 		return result
 	}
-	terminated := testTermination(pod)
+	terminated := containerTermination(pod, container)
 	if terminated != nil {
 		result.exitCode = &terminated.ExitCode
 		if terminated.ExitCode != 0 {
@@ -104,14 +124,14 @@ func (c cluster) collectEvidenceJob(ctx context.Context, namespace string, job *
 	if err := c.copyEvidence(collectCtx, namespace, pod, archive); err != nil {
 		result.err = errors.Join(result.err, fmt.Errorf("collect evidence archive: %w", err))
 	}
-	if data, err := archiveReport(archive, format); len(data) > 0 {
-		cases, parseErr := parseCases(format, string(data))
+	if data, err := archiveReport(archive, test.Report); len(data) > 0 {
+		cases, parseErr := parseCases(test.Report, string(data))
 		result.cases = cases
-		result.err = errors.Join(result.err, err, parseErr, os.WriteFile(filepath.Join(output, job.Name+reportExtension(format)), data, 0600))
+		result.err = errors.Join(result.err, err, parseErr, os.WriteFile(filepath.Join(output, job.Name+reportExtension(test.Report)), data, 0600))
 	} else {
 		result.err = errors.Join(result.err, err)
 	}
-	result.err = errors.Join(result.err, c.saveLogs(collectCtx, namespace, pod.Name, "test", filepath.Join(output, job.Name+".log")))
+	result.err = errors.Join(result.err, c.saveLogs(collectCtx, namespace, pod.Name, container, filepath.Join(output, job.Name+".log")))
 	if waitErr == nil && terminated != nil {
 		if err := c.execEvidence(collectCtx, namespace, pod.Name, io.Discard, "touch", evidenceDone); err != nil {
 			result.err = errors.Join(result.err, fmt.Errorf("finish evidence collection: %w", err))

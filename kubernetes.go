@@ -132,31 +132,15 @@ func (c cluster) startJob(ctx context.Context, namespace, name string, test test
 	if until, ok := ctx.Deadline(); ok {
 		deadline = min(deadline, max(1, int64(math.Ceil(time.Until(until).Seconds()))))
 	}
-	var automount bool
-	pod := core.PodSpec{
-		RestartPolicy:                core.RestartPolicyNever,
-		AutomountServiceAccountToken: &automount,
-		Containers: []core.Container{{
-			Name: "test", Image: test.Image, Command: test.Command,
-			TerminationMessagePath:   reportPath,
-			TerminationMessagePolicy: core.TerminationMessageReadFile,
-			Env: []core.EnvVar{{Name: "PEIRA_TEST_ID", Value: test.Name},
-				{Name: "PEIRA_NAMESPACE", Value: namespace}},
-		}},
-	}
-	destination := reportPath
 	if test.Evidence {
 		deadline += int64(evidenceWindow.Seconds()) + 5
-		addEvidenceStorage(&pod)
-		destination = evidenceDir + "/report" + reportExtension(test.Report)
 	}
-	pod.Containers[0].Env = append(pod.Containers[0].Env, core.EnvVar{Name: "PEIRA_REPORT_PATH", Value: destination})
 	return c.batch.Jobs(namespace).Create(ctx, &batch.Job{
 		ObjectMeta: meta.ObjectMeta{Name: name},
 		Spec: batch.JobSpec{
 			BackoffLimit:          &backoff,
 			ActiveDeadlineSeconds: &deadline,
-			Template:              core.PodTemplateSpec{Spec: pod},
+			Template:              test.jobTemplate(namespace),
 		},
 	}, meta.CreateOptions{})
 }
@@ -191,24 +175,24 @@ func (c cluster) runTest(ctx context.Context, cfg config, namespace string, test
 		return jobResult{err: fmt.Errorf("submit Job: %w", err), blocked: true}
 	}
 	if test.Events != "test2json" {
-		return collect(ctx, namespace, job, test.Report, dir)
+		return collect(ctx, namespace, job, test, dir)
 	}
 	followCtx, stop := context.WithCancel(ctx)
 	followed := make(chan *liveFailure, 1)
 	go func() {
-		failure := c.followGoFailure(followCtx, namespace, job)
+		failure := c.followGoFailure(followCtx, namespace, job, test.testContainer())
 		if failure != nil {
 			onFailure(failure)
 		}
 		followed <- failure
 	}()
-	result = collect(ctx, namespace, job, test.Report, dir)
+	result = collect(ctx, namespace, job, test, dir)
 	stop()
 	result.firstFailure = <-followed
 	return result
 }
 
-func (c cluster) collectJob(ctx context.Context, namespace string, job *batch.Job, format, output string) jobResult {
+func (c cluster) collectJob(ctx context.Context, namespace string, job *batch.Job, test testConfig, output string) jobResult {
 	var result jobResult
 	failed, err := c.waitJob(ctx, namespace, job)
 	if err != nil {
@@ -221,8 +205,9 @@ func (c cluster) collectJob(ctx context.Context, namespace string, job *batch.Jo
 	if pod == nil {
 		return jobResult{err: errors.Join(failed, errors.New("missing test Pod"))}
 	}
-	result.err = errors.Join(failed, c.saveLogs(ctx, namespace, pod.Name, "test", filepath.Join(output, job.Name+".log")))
-	terminated := testTermination(pod)
+	container := test.testContainer()
+	result.err = errors.Join(failed, c.saveLogs(ctx, namespace, pod.Name, container, filepath.Join(output, job.Name+".log")))
+	terminated := containerTermination(pod, container)
 	if terminated == nil {
 		result.err = errors.Join(result.err, errors.New("missing test container termination status"))
 		return result
@@ -232,9 +217,9 @@ func (c cluster) collectJob(ctx context.Context, namespace string, job *batch.Jo
 		result.err = errors.Join(result.err, fmt.Errorf("test container exited %s", strconv.Itoa(int(terminated.ExitCode))))
 	}
 	if terminated.Message != "" {
-		result.err = errors.Join(result.err, os.WriteFile(filepath.Join(output, job.Name+reportExtension(format)), []byte(terminated.Message), 0600))
+		result.err = errors.Join(result.err, os.WriteFile(filepath.Join(output, job.Name+reportExtension(test.Report)), []byte(terminated.Message), 0600))
 	}
-	cases, err := readCases(format, terminated.Message)
+	cases, err := readCases(test.Report, terminated.Message)
 	result.cases, result.err = cases, errors.Join(result.err, err)
 	return result
 }
@@ -280,9 +265,9 @@ func (c cluster) workloadPod(ctx context.Context, namespace string, job *batch.J
 	return &pods.Items[0], nil
 }
 
-func testTermination(pod *core.Pod) *core.ContainerStateTerminated {
+func containerTermination(pod *core.Pod, name string) *core.ContainerStateTerminated {
 	for _, status := range pod.Status.ContainerStatuses {
-		if status.Name == "test" {
+		if status.Name == name {
 			return status.State.Terminated
 		}
 	}

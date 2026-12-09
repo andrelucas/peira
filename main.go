@@ -64,6 +64,13 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	if err != nil {
 		return err
 	}
+	for i := range tests {
+		if tests[i].Pod != "" {
+			if err := tests[i].loadPod(root); err != nil {
+				return fmt.Errorf("test %q Pod file %s: %w", tests[i].Name, tests[i].Pod, err)
+			}
+		}
+	}
 	fixtures := map[string]bool{}
 	for _, test := range tests {
 		if test.Fixture != "" {

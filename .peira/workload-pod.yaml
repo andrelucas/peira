@@ -1,0 +1,44 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-worker
+  labels:
+    peira.dev/pod-example: configured
+spec:
+  nodeSelector:
+    kubernetes.io/os: linux
+  initContainers:
+    - name: prepare
+      image: peira-selftest:pod-v1
+      command: [/selftest, prepare-pod]
+      volumeMounts:
+        - name: prepared
+          mountPath: /setup
+  containers:
+    - name: peer
+      image: peira-selftest:pod-v1
+      command: [/selftest, pod-peer]
+    - name: worker
+      image: peira-selftest:pod-v1
+      command: [/selftest, pod-template, junit]
+      env:
+        - name: POD_TEMPLATE_VALUE
+          value: 'pod-$(PEIRA_NAMESPACE)'
+        - name: POD_CPU_MILLICORES
+          valueFrom:
+            resourceFieldRef:
+              resource: requests.cpu
+              divisor: 1m
+        - name: POD_TEMPLATE_LABEL
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.labels['peira.dev/pod-example']
+      resources:
+        requests:
+          cpu: 25m
+      volumeMounts:
+        - name: prepared
+          mountPath: /setup
+  volumes:
+    - name: prepared
+      emptyDir: {}
