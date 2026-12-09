@@ -20,12 +20,14 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	batchclient "k8s.io/client-go/kubernetes/typed/batch/v1"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
 type cluster struct {
 	core       *coreclient.CoreV1Client
 	batch      *batchclient.BatchV1Client
+	rest       *rest.Config
 	kubeconfig string
 	context    string
 }
@@ -56,7 +58,7 @@ func openCluster(kubeconfig, contextName string) (cluster, error) {
 	if err != nil {
 		return cluster{}, err
 	}
-	return cluster{core: coreAPI, batch: batchAPI, kubeconfig: kubeconfig, context: contextName}, nil
+	return cluster{core: coreAPI, batch: batchAPI, rest: restConfig, kubeconfig: kubeconfig, context: contextName}, nil
 }
 
 func (c cluster) newNamespace(ctx context.Context, name, runID string) (*core.Namespace, error) {
@@ -131,35 +133,54 @@ func (c cluster) startJob(ctx context.Context, namespace, name string, test test
 		deadline = min(deadline, max(1, int64(math.Ceil(time.Until(until).Seconds()))))
 	}
 	var automount bool
+	pod := core.PodSpec{
+		RestartPolicy:                core.RestartPolicyNever,
+		AutomountServiceAccountToken: &automount,
+		Containers: []core.Container{{
+			Name: "test", Image: test.Image, Command: test.Command,
+			TerminationMessagePath:   reportPath,
+			TerminationMessagePolicy: core.TerminationMessageReadFile,
+			Env: []core.EnvVar{{Name: "PEIRA_TEST_ID", Value: test.Name},
+				{Name: "PEIRA_NAMESPACE", Value: namespace}},
+		}},
+	}
+	destination := reportPath
+	if test.Evidence {
+		deadline += int64(evidenceWindow.Seconds()) + 5
+		addEvidenceStorage(&pod)
+		destination = evidenceDir + "/report" + reportExtension(test.Report)
+	}
+	pod.Containers[0].Env = append(pod.Containers[0].Env, core.EnvVar{Name: "PEIRA_REPORT_PATH", Value: destination})
 	return c.batch.Jobs(namespace).Create(ctx, &batch.Job{
 		ObjectMeta: meta.ObjectMeta{Name: name},
 		Spec: batch.JobSpec{
 			BackoffLimit:          &backoff,
 			ActiveDeadlineSeconds: &deadline,
-			Template: core.PodTemplateSpec{Spec: core.PodSpec{
-				RestartPolicy:                core.RestartPolicyNever,
-				AutomountServiceAccountToken: &automount,
-				Containers: []core.Container{{
-					Name: "test", Image: test.Image, Command: test.Command,
-					TerminationMessagePath:   reportPath,
-					TerminationMessagePolicy: core.TerminationMessageReadFile,
-					Env: []core.EnvVar{{Name: "PEIRA_TEST_ID", Value: test.Name},
-						{Name: "PEIRA_NAMESPACE", Value: namespace},
-						{Name: "PEIRA_REPORT_PATH", Value: reportPath}},
-				}},
-			}},
+			Template:              core.PodTemplateSpec{Spec: pod},
 		},
 	}, meta.CreateOptions{})
 }
 
 type jobResult struct {
-	cases    []testCase
-	err      error
-	blocked  bool
-	exitCode *int32
+	cases        []testCase
+	err          error
+	blocked      bool
+	exitCode     *int32
+	firstFailure *liveFailure
 }
 
-func (c cluster) runTest(ctx context.Context, cfg config, namespace string, test testConfig, dir string) jobResult {
+func (c cluster) runTest(ctx context.Context, cfg config, namespace string, test testConfig, dir string, onFailure func(*liveFailure)) (result jobResult) {
+	collect := c.collectJob
+	if test.Evidence {
+		collect = c.collectEvidenceJob
+		defer func() {
+			if result.err != nil || result.firstFailure != nil || summarize(result.cases).Failed > 0 {
+				diagnosticCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				defer stop()
+				result.err = errors.Join(result.err, c.saveNamespaceEvidence(diagnosticCtx, namespace, dir))
+			}
+		}()
+	}
 	if test.Fixture != "" {
 		if err := c.kapp(ctx, "deploy", namespace, test.Fixture, cfg.Fixtures[test.Fixture], dir); err != nil {
 			return jobResult{err: err, blocked: true}
@@ -169,13 +190,57 @@ func (c cluster) runTest(ctx context.Context, cfg config, namespace string, test
 	if err != nil {
 		return jobResult{err: fmt.Errorf("submit Job: %w", err), blocked: true}
 	}
-	return c.collectJob(ctx, namespace, job, test.Report, dir)
+	if test.Events != "test2json" {
+		return collect(ctx, namespace, job, test.Report, dir)
+	}
+	followCtx, stop := context.WithCancel(ctx)
+	followed := make(chan *liveFailure, 1)
+	go func() {
+		failure := c.followGoFailure(followCtx, namespace, job)
+		if failure != nil {
+			onFailure(failure)
+		}
+		followed <- failure
+	}()
+	result = collect(ctx, namespace, job, test.Report, dir)
+	stop()
+	result.firstFailure = <-followed
+	return result
 }
 
 func (c cluster) collectJob(ctx context.Context, namespace string, job *batch.Job, format, output string) jobResult {
 	var result jobResult
-	var failed error
-	err := wait.PollUntilContextCancel(ctx, 250*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+	failed, err := c.waitJob(ctx, namespace, job)
+	if err != nil {
+		return jobResult{err: err}
+	}
+	pod, err := c.workloadPod(ctx, namespace, job)
+	if err != nil {
+		return jobResult{err: errors.Join(failed, err)}
+	}
+	if pod == nil {
+		return jobResult{err: errors.Join(failed, errors.New("missing test Pod"))}
+	}
+	result.err = errors.Join(failed, c.saveLogs(ctx, namespace, pod.Name, "test", filepath.Join(output, job.Name+".log")))
+	terminated := testTermination(pod)
+	if terminated == nil {
+		result.err = errors.Join(result.err, errors.New("missing test container termination status"))
+		return result
+	}
+	result.exitCode = &terminated.ExitCode
+	if terminated.ExitCode != 0 && failed == nil {
+		result.err = errors.Join(result.err, fmt.Errorf("test container exited %s", strconv.Itoa(int(terminated.ExitCode))))
+	}
+	if terminated.Message != "" {
+		result.err = errors.Join(result.err, os.WriteFile(filepath.Join(output, job.Name+reportExtension(format)), []byte(terminated.Message), 0600))
+	}
+	cases, err := readCases(format, terminated.Message)
+	result.cases, result.err = cases, errors.Join(result.err, err)
+	return result
+}
+
+func (c cluster) waitJob(ctx context.Context, namespace string, job *batch.Job) (failed, err error) {
+	err = wait.PollUntilContextCancel(ctx, 250*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 		current, err := c.batch.Jobs(namespace).Get(ctx, job.Name, meta.GetOptions{})
 		if err != nil {
 			return false, err
@@ -197,45 +262,35 @@ func (c cluster) collectJob(ctx context.Context, namespace string, job *batch.Jo
 		}
 		return false, nil
 	})
-	if err != nil {
-		return jobResult{err: err}
-	}
+	return failed, err
+}
+
+func (c cluster) workloadPod(ctx context.Context, namespace string, job *batch.Job) (*core.Pod, error) {
 	selector := "batch.kubernetes.io/controller-uid=" + string(job.UID)
 	pods, err := c.core.Pods(namespace).List(ctx, meta.ListOptions{LabelSelector: selector})
 	if err != nil {
-		return jobResult{err: errors.Join(failed, err)}
+		return nil, err
+	}
+	if len(pods.Items) == 0 {
+		return nil, nil
 	}
 	if len(pods.Items) != 1 || !meta.IsControlledBy(&pods.Items[0], job) {
-		return jobResult{err: errors.Join(failed, fmt.Errorf("expected one Pod owned by Job %s, found %d", job.Name, len(pods.Items)))}
+		return nil, fmt.Errorf("expected one Pod owned by Job %s, found %d", job.Name, len(pods.Items))
 	}
-	pod := pods.Items[0]
-	result.err = errors.Join(failed, c.saveLogs(ctx, namespace, pod.Name, filepath.Join(output, job.Name+".log")))
-	for _, status := range pod.Status.ContainerStatuses {
-		if status.Name != "test" || status.State.Terminated == nil {
-			continue
-		}
-		terminated := status.State.Terminated
-		result.exitCode = &terminated.ExitCode
-		if terminated.ExitCode != 0 && failed == nil {
-			result.err = errors.Join(result.err, fmt.Errorf("test container exited %s", strconv.Itoa(int(terminated.ExitCode))))
-		}
-		if terminated.Message != "" {
-			suffix := ".json"
-			if format == "junit" {
-				suffix = ".xml"
-			}
-			result.err = errors.Join(result.err, os.WriteFile(filepath.Join(output, job.Name+suffix), []byte(terminated.Message), 0600))
-		}
-		cases, err := readCases(format, terminated.Message)
-		result.cases, result.err = cases, errors.Join(result.err, err)
-		return result
-	}
-	result.err = errors.Join(result.err, errors.New("missing test container termination status"))
-	return result
+	return &pods.Items[0], nil
 }
 
-func (c cluster) saveLogs(ctx context.Context, namespace, pod, path string) error {
-	stream, err := c.core.Pods(namespace).GetLogs(pod, &core.PodLogOptions{Container: "test"}).Stream(ctx)
+func testTermination(pod *core.Pod) *core.ContainerStateTerminated {
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name == "test" {
+			return status.State.Terminated
+		}
+	}
+	return nil
+}
+
+func (c cluster) saveLogs(ctx context.Context, namespace, pod, container, path string) error {
+	stream, err := c.core.Pods(namespace).GetLogs(pod, &core.PodLogOptions{Container: container}).Stream(ctx)
 	if err != nil {
 		return fmt.Errorf("collect logs: %w", err)
 	}

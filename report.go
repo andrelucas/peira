@@ -84,11 +84,18 @@ func summarize(cases []testCase) reportSummary {
 }
 
 func readCases(format, message string) ([]testCase, error) {
+	if len(message) >= reportLimit {
+		return nil, errors.New("termination message is truncated or oversized")
+	}
+	return parseCases(format, message)
+}
+
+func parseCases(format, message string) ([]testCase, error) {
 	if strings.TrimSpace(message) == "" {
 		return nil, errors.New("missing test report")
 	}
-	if len(message) >= reportLimit || !utf8.ValidString(message) {
-		return nil, errors.New("test report is truncated, oversized, or invalid UTF-8")
+	if !utf8.ValidString(message) {
+		return nil, errors.New("test report is invalid UTF-8")
 	}
 	var cases []testCase
 	var err error
@@ -241,8 +248,8 @@ func junitCases(suite junitSuite, parents []string) ([]testCase, error) {
 	return cases, nil
 }
 
-func writeReport(path string, report ctrfReport) error {
-	contents, err := json.MarshalIndent(report, "", "  ")
+func writeJSON(path string, value any) error {
+	contents, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}

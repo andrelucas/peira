@@ -57,3 +57,21 @@ tests:
     image: peira-selftest:dev
     command: [/selftest, failure, ctrf]
     report: ctrf
+  - name: live/failure
+    groups: [live]
+    image: peira-selftest:live-v1
+    command: [/selftest, live-failure, ctrf]
+    report: ctrf
+    events: test2json
+  - name: evidence/large-junit
+    groups: [evidence]
+    image: peira-selftest:evidence-v1
+    command: [/selftest, large-report, junit]
+    report: junit
+    evidence: true
+  - name: evidence/large-ctrf
+    groups: [evidence]
+    image: peira-selftest:evidence-v1
+    command: [/selftest, large-report, ctrf]
+    report: ctrf
+    evidence: true

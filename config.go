@@ -31,6 +31,8 @@ type testConfig struct {
 	Image    string   `yaml:"image"`
 	Command  []string `yaml:"command"`
 	Report   string   `yaml:"report"`
+	Events   string   `yaml:"events"`
+	Evidence bool     `yaml:"evidence"`
 }
 
 func loadConfig(root string) (config, error) {
@@ -71,6 +73,9 @@ func loadConfig(root string) (config, error) {
 		}
 		if test.Report != "junit" && test.Report != "ctrf" {
 			return cfg, fmt.Errorf("test %q requires report format junit or ctrf", test.Name)
+		}
+		if test.Events != "" && test.Events != "test2json" {
+			return cfg, fmt.Errorf("test %q has unsupported event format %q", test.Name, test.Events)
 		}
 		if test.Fixture != "" && cfg.Fixtures[test.Fixture] == "" {
 			return cfg, fmt.Errorf("test %q references undefined fixture %q", test.Name, test.Fixture)

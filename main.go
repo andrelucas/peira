@@ -14,6 +14,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -41,6 +43,7 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	group := flags.String("group", "", "run a named group")
 	filter := flags.String("filter", "", "select test names containing this text")
 	label := flags.String("label", "", "select tests with this label")
+	failFast := flags.Bool("fail-fast", false, "stop admitting queued workloads after a failure")
 	kubeconfig := flags.String("kubeconfig", "", "path to a kubeconfig file")
 	contextName := flags.String("context", "", "kubeconfig context")
 	output := flags.String("output", filepath.Join(root, ".peira", "results"), "parent directory for run reports")
@@ -88,9 +91,9 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	if err != nil {
 		return err
 	}
-	report := api.run(ctx, cfg, tests, runDir, stdout)
+	report := api.run(ctx, cfg, tests, runDir, stdout, *failFast)
 	path := filepath.Join(runDir, "report.json")
-	if err := writeReport(path, report); err != nil {
+	if err := writeJSON(path, report); err != nil {
 		return fmt.Errorf("write combined CTRF report: %w", err)
 	}
 	summary := report.Results.Summary
@@ -108,13 +111,15 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 }
 
 type workloadResult struct {
-	Name      string `json:"name"`
-	Namespace string `json:"namespace,omitempty"`
-	Format    string `json:"format"`
-	Status    string `json:"status"`
-	ExitCode  *int32 `json:"exitCode,omitempty"`
-	Admitted  int64  `json:"admitted,omitempty"`
-	Finished  int64  `json:"finished,omitempty"`
+	Name         string       `json:"name"`
+	Namespace    string       `json:"namespace,omitempty"`
+	Format       string       `json:"format"`
+	Status       string       `json:"status"`
+	Reason       string       `json:"reason,omitempty"`
+	ExitCode     *int32       `json:"exitCode,omitempty"`
+	Admitted     int64        `json:"admitted,omitempty"`
+	Finished     int64        `json:"finished,omitempty"`
+	FirstFailure *liveFailure `json:"firstFailure,omitempty"`
 }
 
 type completion struct {
@@ -127,7 +132,7 @@ type completion struct {
 	cleanupErr error
 }
 
-func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir string, stdout io.Writer) ctrfReport {
+func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir string, stdout io.Writer, failFast bool) ctrfReport {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(parent, cfg.Timeout)
 	defer cancel()
@@ -136,12 +141,28 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 		Tool: reportTool{Name: "peira"}, Tests: []testCase{}, Extra: map[string]any{"kubeContext": c.context},
 	}}
 	workloads := make([]workloadResult, len(tests))
+	var outputMu sync.Mutex
+	print := func(format string, args ...any) {
+		outputMu.Lock()
+		defer outputMu.Unlock()
+		fmt.Fprintf(stdout, format, args...)
+	}
+	var admissionClosed atomic.Bool
+	closeAdmission := func() {
+		if failFast {
+			admissionClosed.Store(true)
+		}
+	}
 	addError := func(stage string, err error) {
 		report.Results.Errors = append(report.Results.Errors, reportError{Message: err.Error(), Extra: map[string]any{"stage": stage}})
-		fmt.Fprintf(stdout, "ERROR    %s: %s\n", stage, err)
+		print("ERROR    %s: %s\n", stage, err)
 	}
 	record := func(event completion, blocked bool) {
 		test, result := tests[event.index], event.result
+		counts := summarize(result.cases)
+		if result.firstFailure != nil && counts.Failed == 0 && len(result.cases) > 0 {
+			result.err = errors.Join(result.err, fmt.Errorf("final report omitted the live failure in %s", result.firstFailure.Test))
+		}
 		status := "PASS"
 		if result.err != nil {
 			status = "ERROR"
@@ -152,7 +173,6 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 				Message: result.err.Error(), Extra: map[string]any{"workload": test.Name},
 			})
 		}
-		counts := summarize(result.cases)
 		if counts.Failed > 0 {
 			status = "FAIL"
 		}
@@ -165,24 +185,27 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 		if status == "PASS" && counts.Skipped > 0 && counts.Passed == 0 {
 			status = "SKIP"
 		}
+		if status != "PASS" && status != "SKIP" {
+			closeAdmission()
+		}
 		for _, testCase := range result.cases {
 			identity, _ := json.Marshal([]any{test.Name, testCase.Suite, testCase.Name, testCase.TestID})
 			testCase.TestID = fmt.Sprintf("%x", sha256.Sum256(identity))
 			testCase.Suite = append([]string{test.Name}, testCase.Suite...)
 			report.Results.Tests = append(report.Results.Tests, testCase)
 		}
-		workloads[event.index] = workloadResult{Name: test.Name, Namespace: event.namespace, Status: strings.ToLower(status), Format: test.Report, ExitCode: result.exitCode, Admitted: event.admitted, Finished: event.finished}
-		fmt.Fprintf(stdout, "%-8s %s", status, test.Name)
+		workloads[event.index] = workloadResult{Name: test.Name, Namespace: event.namespace, Status: strings.ToLower(status), Format: test.Report, ExitCode: result.exitCode, Admitted: event.admitted, Finished: event.finished, FirstFailure: result.firstFailure}
 		if result.err != nil {
-			fmt.Fprintf(stdout, "  %s", result.err)
+			print("%-8s %s  %s\n", status, test.Name, result.err)
+		} else {
+			print("%-8s %s\n", status, test.Name)
 		}
-		fmt.Fprintln(stdout)
 	}
-	fmt.Fprintf(stdout, "Running %d tests on %s, up to %d at a time\n", len(tests), c.context, cfg.Concurrency)
+	print("Running %d tests on %s, up to %d at a time\n", len(tests), c.context, cfg.Concurrency)
 	finished := make(chan completion, cfg.Concurrency)
 	next, active := 0, 0
 	for next < len(tests) || active > 0 {
-		for next < len(tests) && active < cfg.Concurrency && ctx.Err() == nil {
+		for next < len(tests) && active < cfg.Concurrency && ctx.Err() == nil && !admissionClosed.Load() {
 			index := next
 			next++
 			test := tests[index]
@@ -201,10 +224,21 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 				cancel()
 				break
 			}
-			fmt.Fprintf(stdout, "START    %s  %s\n", test.Name, namespace.Name)
+			print("START    %s  %s\n", test.Name, namespace.Name)
 			active++
 			go func() {
-				event.result = c.runTest(ctx, cfg, namespace.Name, test, testDir)
+				event.result = c.runTest(ctx, cfg, namespace.Name, test, testDir, func(failure *liveFailure) {
+					closeAdmission()
+					name := failure.Test
+					if failure.Package != "" {
+						name = failure.Package + " " + name
+					}
+					output := failure.Output
+					if output != "" && !strings.HasSuffix(output, "\n") {
+						output += "\n"
+					}
+					print("LIVE FAIL %s  job=%s/%s pod=%s  %s\n%s", test.Name, namespace.Name, failure.Job, failure.Pod, name, output)
+				})
 				finished <- event
 				cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(parent), 60*time.Second)
 				event.cleanupErr = c.cleanup(cleanupCtx, namespace, test.Fixture, testDir)
@@ -212,6 +246,13 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 				event.cleaned, event.finished = true, time.Now().UnixMilli()
 				finished <- event
 			}()
+		}
+		if admissionClosed.Load() {
+			for ; next < len(tests); next++ {
+				test := tests[next]
+				workloads[next] = workloadResult{Name: test.Name, Format: test.Report, Status: "not_run", Reason: "fail-fast"}
+				print("NOT RUN  %s  fail-fast\n", test.Name)
+			}
 		}
 		if active == 0 {
 			break

@@ -29,7 +29,21 @@ func (transport testTransport) RoundTrip(req *http.Request) (*http.Response, err
 	return transport(req)
 }
 
+type testOutput func(string)
+
+func (output testOutput) Write(p []byte) (int, error) {
+	output(string(p))
+	return len(p), nil
+}
+
 func TestGatedFixtureAdmission(t *testing.T) {
+	t.Run("terminal reports", func(t *testing.T) { testGatedFixtureAdmission(t, false, false) })
+	t.Run("live failure continues by default", func(t *testing.T) { testGatedFixtureAdmission(t, true, false) })
+	t.Run("live failure stops admission", func(t *testing.T) { testGatedFixtureAdmission(t, true, true) })
+}
+
+func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
+	const failedLeaf = "TestCopy/restart"
 	cfg, err := loadConfig(".")
 	if err != nil {
 		t.Fatal(err)
@@ -37,6 +51,13 @@ func TestGatedFixtureAdmission(t *testing.T) {
 	tests, err := selectTests(cfg, "parallel", "", "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if live {
+		for i := range tests {
+			if tests[i].Name == "parallel/high-priority" {
+				tests[i].Events = "test2json"
+			}
+		}
 	}
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "kapp"), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
@@ -55,7 +76,23 @@ func TestGatedFixtureAdmission(t *testing.T) {
 	selected := map[string]string{}
 	released := map[string]bool{}
 	maxActive := 0
+	emitLive := make(chan struct{})
 	client := &http.Client{Transport: testTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Query().Get("follow") == "true" {
+			select {
+			case <-emitLive:
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			}
+			recorder := httptest.NewRecorder()
+			recorder.Header().Set("Content-Type", "text/plain")
+			_, _ = io.WriteString(recorder, `ordinary container output
+{"Action":"output","Package":"other","Test":"TestCopy/restart","Output":"unrelated assertion\n"}
+{"Action":"output","Package":"example/copy","Test":"TestCopy/restart","Output":"expected 409, got 503\n"}
+{"Action":"fail","Package":"example/copy","Test":"TestCopy/restart","Elapsed":0.1}
+`)
+			return recorder.Result(), nil
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		if req.Body != nil {
@@ -134,7 +171,7 @@ func TestGatedFixtureAdmission(t *testing.T) {
 				message = `{"reportFormat":"CTRF","specVersion":"0.3.0","results":{"tool":{"name":"selftest"},"summary":{"tests":1,"passed":1},"tests":[{"name":"probe","status":"passed","duration":100}]}}`
 			}
 			write(core.PodList{Items: []core.Pod{{
-				ObjectMeta: meta.ObjectMeta{Name: "test-pod", OwnerReferences: []meta.OwnerReference{{UID: job.UID, Controller: &controller}}},
+				ObjectMeta: meta.ObjectMeta{Name: "test-pod", UID: types.UID(ns + "-pod"), OwnerReferences: []meta.OwnerReference{{UID: job.UID, Controller: &controller}}},
 				Status: core.PodStatus{ContainerStatuses: []core.ContainerStatus{{Name: "test", State: core.ContainerState{
 					Terminated: &core.ContainerStateTerminated{Message: message},
 				}}}},
@@ -163,8 +200,19 @@ func TestGatedFixtureAdmission(t *testing.T) {
 	defer cancel()
 	api := cluster{core: coreAPI, batch: batchAPI, context: "fake"}
 	complete := make(chan ctrfReport, 1)
+	diagnostic := make(chan string, 1)
+	notRun := make(chan string, len(tests))
 	output := t.TempDir()
-	go func() { complete <- api.run(ctx, cfg, tests, output, io.Discard) }()
+	go func() {
+		complete <- api.run(ctx, cfg, tests, output, testOutput(func(line string) {
+			if strings.HasPrefix(line, "LIVE FAIL") {
+				diagnostic <- line
+			}
+			if strings.HasPrefix(line, "NOT RUN") {
+				notRun <- line
+			}
+		}), failFast)
+	}()
 	next := func() admission {
 		t.Helper()
 		select {
@@ -185,27 +233,74 @@ func TestGatedFixtureAdmission(t *testing.T) {
 	if !slices.Contains(names, "parallel/high-priority") || !slices.Contains(names, "parallel/one") || first.namespace == second.namespace {
 		t.Fatalf("first wave: %+v, %+v", first, second)
 	}
+	if live {
+		close(emitLive)
+		select {
+		case line := <-diagnostic:
+			if !strings.Contains(line, "example/copy "+failedLeaf) || !strings.Contains(line, "expected 409, got 503") || !strings.Contains(line, "pod=test-pod") || strings.Contains(line, "unrelated assertion") {
+				t.Fatalf("unexpected live diagnostic: %s", line)
+			}
+		case <-ctx.Done():
+			t.Fatal("live diagnostic did not arrive while both Jobs were still gated")
+		}
+		if first.test == "parallel/high-priority" {
+			first, second = second, first
+		}
+	}
 	release(first.namespace)
-	third := next()
-	if third.test != "parallel/two" {
-		t.Fatalf("third admission: %+v", third)
+	if failFast {
+		for _, name := range []string{"parallel/two", "parallel/three"} {
+			select {
+			case line := <-notRun:
+				if !strings.Contains(line, name) {
+					t.Fatalf("expected %s to be left unrun, got %s", name, line)
+				}
+			case other := <-started:
+				t.Fatalf("admitted %s while the failing Job was still running", other.test)
+			case <-ctx.Done():
+				t.Fatal("queued work was not accounted for while the failing Job was still running")
+			}
+		}
+		release(second.namespace)
+	} else {
+		third := next()
+		if third.test != "parallel/two" {
+			t.Fatalf("third admission: %+v", third)
+		}
+		mu.Lock()
+		_, secondStillActive := namespaces[second.namespace]
+		mu.Unlock()
+		if !secondStillActive {
+			t.Fatal("teardown of the first namespace removed the second")
+		}
+		release(second.namespace)
+		fourth := next()
+		if fourth.test != "parallel/three" {
+			t.Fatalf("fourth admission: %+v", fourth)
+		}
+		release(third.namespace)
+		release(fourth.namespace)
 	}
-	mu.Lock()
-	_, secondStillActive := namespaces[second.namespace]
-	mu.Unlock()
-	if !secondStillActive {
-		t.Fatal("teardown of the first namespace removed the second")
-	}
-	release(second.namespace)
-	fourth := next()
-	if fourth.test != "parallel/three" {
-		t.Fatalf("fourth admission: %+v", fourth)
-	}
-	release(third.namespace)
-	release(fourth.namespace)
 	select {
 	case report := <-complete:
-		if report.Results.Summary.Passed != 4 || len(report.Results.Errors) != 0 {
+		wantPassed, wantErrors := 4, 0
+		if live {
+			wantErrors = 1
+			workloads := report.Results.Extra["workloads"].([]workloadResult)
+			failure := workloads[0].FirstFailure
+			if failure == nil || failure.Test != failedLeaf || failure.Output != "expected 409, got 503\n" || failure.JobUID == "" || failure.PodUID == "" {
+				t.Fatalf("missing retained failure: %+v", failure)
+			}
+			if failFast {
+				wantPassed = 2
+				for _, item := range workloads[2:] {
+					if item.Status != "not_run" || item.Reason != "fail-fast" || item.Namespace != "" {
+						t.Fatalf("unexpected queued workload: %+v", item)
+					}
+				}
+			}
+		}
+		if report.Results.Summary.Passed != wantPassed || len(report.Results.Errors) != wantErrors {
 			t.Fatalf("run report: %+v", report.Results)
 		}
 		if maxActive != 2 || len(namespaces) != 0 {
