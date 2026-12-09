@@ -82,6 +82,8 @@ tests:
 
 A `fixtureRenderer` command runs from the source root after allocation. It gets `PEIRA_NAMESPACE` and writes ordinary Kubernetes YAML to stdout. It can embed the assigned namespace in application config, such as `case-fixture.<namespace>:8080`. Peira sends the successful render to kapp before starting the driver. A case can use a static `fixture` from the config in place of `fixtureRenderer`.
 
+If a fixture Service must select Pods created later by the case driver, set `kapp.k14s.io/disable-default-label-scoping-rules: ""` under the Service's `metadata.annotations` to preserve its declared selector. [kapp label scoping rules](https://carvel.dev/kapp/docs/v0.64.x/config/#labelscopingrules)
+
 The driver receives `PEIRA_NAMESPACE`, `PEIRA_CONTEXT`, and `PEIRA_KUBECONFIG` when the caller supplied an explicit kubeconfig path. Standard kubeconfig environment and defaults are inherited. `PEIRA_BIN` points to the running Peira executable. Its `job` commands connect to the supervising case through a private local Unix socket inherited from the driver environment.
 
 ```sh
