@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,6 +44,9 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	group := flags.String("group", "", "run a named group")
 	filter := flags.String("filter", "", "select test names containing this text")
 	label := flags.String("label", "", "select tests with this label")
+	workload := flags.String("workload", "", "select an exact workload name")
+	rootName := flags.String("root", "", "select an exact root from the workload inventory")
+	replay := flags.String("replay", "", "path to a prior Peira report for replay of one workload's selection")
 	failFast := flags.Bool("fail-fast", false, "stop admitting queued workloads after a failure")
 	kubeconfig := flags.String("kubeconfig", "", "path to a kubeconfig file")
 	contextName := flags.String("context", "", "kubeconfig context")
@@ -56,30 +60,59 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %v", flags.Args())
 	}
+	if (*rootName != "" || *replay != "") && *workload == "" {
+		return errors.New("--root and --replay require --workload")
+	}
+	if *workload != "" && (*group != "" || *filter != "" || *label != "") {
+		return errors.New("--workload is an alternative to --group, --filter, and --label")
+	}
 	cfg, err := loadConfig(root)
 	if err != nil {
 		return err
 	}
-	tests, err := selectTests(cfg, *group, *filter, *label)
-	if err != nil {
-		return err
+	var tests []testConfig
+	if *workload == "" {
+		tests, err = selectTests(cfg, *group, *filter, *label)
+		if err != nil {
+			return err
+		}
+	} else {
+		index := slices.IndexFunc(cfg.Tests, func(test testConfig) bool { return test.Name == *workload })
+		if index < 0 {
+			return fmt.Errorf("no workload named %q", *workload)
+		}
+		tests = []testConfig{cfg.Tests[index]}
 	}
+	fixtures := map[string]string{}
 	for i := range tests {
-		if tests[i].Pod != "" {
-			if err := tests[i].loadPod(root); err != nil {
-				return fmt.Errorf("test %q Pod file %s: %w", tests[i].Name, tests[i].Pod, err)
+		test := &tests[i]
+		if test.Pod != "" {
+			if err := test.loadPod(root); err != nil {
+				return fmt.Errorf("test %q Pod file %s: %w", test.Name, test.Pod, err)
 			}
 		}
-	}
-	fixtures := map[string]bool{}
-	for _, test := range tests {
-		if test.Fixture != "" {
-			fixtures[test.Fixture] = true
+		if err := test.loadSelection(root, *rootName); err != nil {
+			return fmt.Errorf("test %q inventory %q: %w", test.Name, test.Inventory, err)
 		}
-	}
-	for fixture := range fixtures {
-		if _, err := os.Stat(cfg.Fixtures[fixture]); err != nil {
-			return err
+		test.templateHash, err = test.templateFingerprint()
+		if err != nil {
+			return fmt.Errorf("fingerprint test %q template: %w", test.Name, err)
+		}
+		if test.Fixture != "" {
+			digest, ok := fixtures[test.Fixture]
+			if !ok {
+				digest, err = fixtureFingerprint(cfg.Fixtures[test.Fixture])
+				if err != nil {
+					return fmt.Errorf("fingerprint fixture %q: %w", test.Fixture, err)
+				}
+				fixtures[test.Fixture] = digest
+			}
+			test.fixtureHash = digest
+		}
+		if *replay != "" {
+			if err := test.loadReplay(*replay, *rootName); err != nil {
+				return fmt.Errorf("replay from %q: %w", *replay, err)
+			}
 		}
 	}
 	if len(fixtures) > 0 {
@@ -118,15 +151,21 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 }
 
 type workloadResult struct {
-	Name         string       `json:"name"`
-	Namespace    string       `json:"namespace,omitempty"`
-	Format       string       `json:"format"`
-	Status       string       `json:"status"`
-	Reason       string       `json:"reason,omitempty"`
-	ExitCode     *int32       `json:"exitCode,omitempty"`
-	Admitted     int64        `json:"admitted,omitempty"`
-	Finished     int64        `json:"finished,omitempty"`
-	FirstFailure *liveFailure `json:"firstFailure,omitempty"`
+	jobIdentity
+	Name           string         `json:"name"`
+	Namespace      string         `json:"namespace,omitempty"`
+	Format         string         `json:"format"`
+	Status         string         `json:"status"`
+	Reason         string         `json:"reason,omitempty"`
+	ExitCode       *int32         `json:"exitCode,omitempty"`
+	Admitted       int64          `json:"admitted,omitempty"`
+	Finished       int64          `json:"finished,omitempty"`
+	FirstFailure   *liveFailure   `json:"firstFailure,omitempty"`
+	Selection      *testSelection `json:"selection,omitempty"`
+	ArtifactDir    string         `json:"artifactDir,omitempty"`
+	Fixture        string         `json:"fixture,omitempty"`
+	FixtureSHA256  string         `json:"fixtureSha256,omitempty"`
+	TemplateSHA256 string         `json:"templateSha256,omitempty"`
 }
 
 type completion struct {
@@ -148,6 +187,15 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 		Tool: reportTool{Name: "peira"}, Tests: []testCase{}, Extra: map[string]any{"kubeContext": c.context},
 	}}
 	workloads := make([]workloadResult, len(tests))
+	for i, test := range tests {
+		workloads[i] = workloadResult{
+			Name: test.Name, Format: test.Report, Selection: test.selection,
+			Fixture: test.Fixture, FixtureSHA256: test.fixtureHash, TemplateSHA256: test.templateHash,
+		}
+		if test.replay != nil {
+			report.Results.Extra["replayOf"] = test.replay.runID
+		}
+	}
 	var outputMu sync.Mutex
 	print := func(format string, args ...any) {
 		outputMu.Lock()
@@ -201,7 +249,10 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 			testCase.Suite = append([]string{test.Name}, testCase.Suite...)
 			report.Results.Tests = append(report.Results.Tests, testCase)
 		}
-		workloads[event.index] = workloadResult{Name: test.Name, Namespace: event.namespace, Status: strings.ToLower(status), Format: test.Report, ExitCode: result.exitCode, Admitted: event.admitted, Finished: event.finished, FirstFailure: result.firstFailure}
+		workload := &workloads[event.index]
+		workload.jobIdentity = result.identity
+		workload.Namespace, workload.Status, workload.ExitCode = event.namespace, strings.ToLower(status), result.exitCode
+		workload.Admitted, workload.Finished, workload.FirstFailure = event.admitted, event.finished, result.firstFailure
 		if result.err != nil {
 			print("%-8s %s  %s\n", status, test.Name, result.err)
 		} else {
@@ -217,12 +268,14 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 			next++
 			test := tests[index]
 			name := fmt.Sprintf("peira-%s-%d", runID, index+1)
-			testDir := filepath.Join(dir, fmt.Sprintf("test-%d", index+1))
+			artifactDir := fmt.Sprintf("test-%d", index+1)
+			testDir := filepath.Join(dir, artifactDir)
 			if err := os.Mkdir(testDir, 0700); err != nil {
 				record(completion{index: index, result: jobResult{err: err}}, true)
 				cancel()
 				break
 			}
+			workloads[index].ArtifactDir = artifactDir
 			event := completion{index: index, namespace: name, admitted: time.Now().UnixMilli()}
 			namespace, err := c.newNamespace(ctx, name, runID)
 			if err != nil {
@@ -257,7 +310,7 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 		if admissionClosed.Load() {
 			for ; next < len(tests); next++ {
 				test := tests[next]
-				workloads[next] = workloadResult{Name: test.Name, Format: test.Report, Status: "not_run", Reason: "fail-fast"}
+				workloads[next].Status, workloads[next].Reason = "not_run", "fail-fast"
 				print("NOT RUN  %s  fail-fast\n", test.Name)
 			}
 		}

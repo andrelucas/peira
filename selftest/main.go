@@ -45,6 +45,9 @@ func run(args []string) error {
 	if len(args) != 2 {
 		return errors.New("expected a self-test name and report format")
 	}
+	if args[0] == "replay" {
+		return runReplay(args[1])
+	}
 	start := time.Now()
 	name := os.Getenv("PEIRA_TEST_ID")
 	if name == "" {

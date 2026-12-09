@@ -93,6 +93,9 @@ func (c cluster) collectEvidenceJob(ctx context.Context, namespace string, job *
 		return containerTermination(pod, container) != nil || pod.Status.Phase == core.PodFailed, nil
 	})
 	result := jobResult{}
+	if observed != nil {
+		result.observePod(observed, container)
+	}
 	if waitErr != nil {
 		result.err = fmt.Errorf("test execution: %w", waitErr)
 	}
@@ -110,6 +113,7 @@ func (c cluster) collectEvidenceJob(ctx context.Context, namespace string, job *
 		result.err = errors.Join(result.err, errors.New("test Pod changed identity before evidence collection"))
 		return result
 	}
+	result.observePod(pod, container)
 	terminated := containerTermination(pod, container)
 	if terminated != nil {
 		result.exitCode = &terminated.ExitCode

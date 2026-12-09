@@ -146,6 +146,7 @@ func (c cluster) startJob(ctx context.Context, namespace, name string, test test
 }
 
 type jobResult struct {
+	identity     jobIdentity
 	cases        []testCase
 	err          error
 	blocked      bool
@@ -166,14 +167,37 @@ func (c cluster) runTest(ctx context.Context, cfg config, namespace string, test
 		}()
 	}
 	if test.Fixture != "" {
-		if err := c.kapp(ctx, "deploy", namespace, test.Fixture, cfg.Fixtures[test.Fixture], dir); err != nil {
+		manifest := cfg.Fixtures[test.Fixture]
+		if err := c.kapp(ctx, "deploy", namespace, test.Fixture, manifest, dir); err != nil {
 			return jobResult{err: err, blocked: true}
+		}
+		if test.fixtureHash != "" {
+			digest, err := fixtureFingerprint(manifest)
+			if err != nil {
+				return jobResult{err: fmt.Errorf("check deployed fixture input: %w", err), blocked: true}
+			}
+			if digest != test.fixtureHash {
+				return jobResult{err: errors.New("fixture input changed during deployment"), blocked: true}
+			}
 		}
 	}
 	job, err := c.startJob(ctx, namespace, "test", test, cfg.Timeout)
 	if err != nil {
 		return jobResult{err: fmt.Errorf("submit Job: %w", err), blocked: true}
 	}
+	defer func() {
+		result.identity.Job, result.identity.JobUID = job.Name, job.UID
+		if result.identity.PodUID == "" && !test.Evidence {
+			identityCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			if pod, err := c.workloadPod(identityCtx, namespace, job); err == nil && pod != nil {
+				result.observePod(pod, test.testContainer())
+			}
+		}
+		if test.replay != nil && result.identity.ImageDigest != test.replay.digest {
+			result.err = errors.Join(result.err, fmt.Errorf("replay worker image digest is %q, want %q", result.identity.ImageDigest, test.replay.digest))
+		}
+	}()
 	if test.Events != "test2json" {
 		return collect(ctx, namespace, job, test, dir)
 	}
@@ -206,6 +230,7 @@ func (c cluster) collectJob(ctx context.Context, namespace string, job *batch.Jo
 		return jobResult{err: errors.Join(failed, errors.New("missing test Pod"))}
 	}
 	container := test.testContainer()
+	result.observePod(pod, container)
 	result.err = errors.Join(failed, c.saveLogs(ctx, namespace, pod.Name, container, filepath.Join(output, job.Name+".log")))
 	terminated := containerTermination(pod, container)
 	if terminated == nil {

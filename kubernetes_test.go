@@ -52,6 +52,9 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for i := range tests {
+		tests[i].selection = &testSelection{Roots: []string{"TestCopy"}, BinarySHA256: artifactHash}
+	}
 	if live {
 		root := t.TempDir()
 		writePodFile(t, root, "worker.yaml", examplePod)
@@ -186,7 +189,7 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 			}
 			write(core.PodList{Items: []core.Pod{{
 				ObjectMeta: meta.ObjectMeta{Name: "test-pod", UID: types.UID(ns + "-pod"), OwnerReferences: []meta.OwnerReference{{UID: job.UID, Controller: &controller}}},
-				Status: core.PodStatus{ContainerStatuses: []core.ContainerStatus{{Name: test.testContainer(), State: core.ContainerState{
+				Status: core.PodStatus{ContainerStatuses: []core.ContainerStatus{{Name: test.testContainer(), ImageID: "docker-pullable://test@" + workerDigest, State: core.ContainerState{
 					Terminated: &core.ContainerStateTerminated{Message: message},
 				}}}},
 			}}})
@@ -301,9 +304,13 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 	select {
 	case report := <-complete:
 		wantPassed, wantErrors := 4, 0
+		workloads := report.Results.Extra["workloads"].([]workloadResult)
+		first := workloads[0]
+		if first.PodUID == "" || first.JobUID == "" || first.ImageDigest != workerDigest || first.ArtifactDir != "test-1" {
+			t.Fatalf("missing workload identity: %+v", first)
+		}
 		if live {
 			wantErrors = 1
-			workloads := report.Results.Extra["workloads"].([]workloadResult)
 			failure := workloads[0].FirstFailure
 			if failure == nil || failure.Test != failedLeaf || failure.Output != "expected 409, got 503\n" || failure.JobUID == "" || failure.PodUID == "" {
 				t.Fatalf("missing retained failure: %+v", failure)
@@ -311,7 +318,8 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 			if failFast {
 				wantPassed = 2
 				for _, item := range workloads[2:] {
-					if item.Status != "not_run" || item.Reason != "fail-fast" || item.Namespace != "" {
+					if item.Status != "not_run" || item.Reason != "fail-fast" || item.Namespace != "" || item.ArtifactDir != "" ||
+						item.Selection == nil || !slices.Equal(item.Selection.Roots, []string{"TestCopy"}) || item.Selection.BinarySHA256 != artifactHash {
 						t.Fatalf("unexpected queued workload: %+v", item)
 					}
 				}

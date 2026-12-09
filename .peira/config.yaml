@@ -81,3 +81,12 @@ tests:
     container: worker
     report: junit
     evidence: true
+  - name: replay/compiled
+    groups: [replay]
+    fixture: http
+    image: peira-selftest:replay-v1
+    command: [/selftest, replay, '$(PEIRA_TEST_RUN)']
+    inventory: selftest/replay/inventory.json
+    report: junit
+    events: test2json
+    evidence: true

@@ -72,6 +72,10 @@ func (test testConfig) testContainer() string {
 	return "test"
 }
 
+func (test testConfig) workerIndex(pod *core.PodSpec) int {
+	return slices.IndexFunc(pod.Containers, func(c core.Container) bool { return c.Name == test.testContainer() })
+}
+
 func (test testConfig) jobTemplate(namespace string) core.PodTemplateSpec {
 	template := test.podTemplate.DeepCopy()
 	if template == nil {
@@ -85,8 +89,11 @@ func (test testConfig) jobTemplate(namespace string) core.PodTemplateSpec {
 		var automount bool
 		pod.AutomountServiceAccountToken = &automount
 	}
-	index := slices.IndexFunc(pod.Containers, func(c core.Container) bool { return c.Name == test.testContainer() })
+	index := test.workerIndex(pod)
 	worker := &pod.Containers[index]
+	if test.replay != nil {
+		worker.Image = test.replay.image
+	}
 	destination := worker.TerminationMessagePath
 	if destination == "" {
 		destination = reportPath
@@ -100,6 +107,9 @@ func (test testConfig) jobTemplate(namespace string) core.PodTemplateSpec {
 		worker.TerminationMessagePolicy = core.TerminationMessageReadFile
 	}
 	managed = append(managed, core.EnvVar{Name: "PEIRA_REPORT_PATH", Value: destination})
+	if test.selection != nil {
+		managed = append(managed, test.selection.env()...)
+	}
 	worker.Env = append(managed, slices.DeleteFunc(worker.Env, func(variable core.EnvVar) bool {
 		return slices.ContainsFunc(managed, func(value core.EnvVar) bool { return variable.Name == value.Name })
 	})...)

@@ -1,3 +1,6 @@
 /.peira/results/
 /peira
 /selftest/peira-selftest
+/selftest/replay/inventory.json
+/selftest/replay/replay.test
+/selftest/replay/test2json

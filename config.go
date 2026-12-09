@@ -36,8 +36,13 @@ type testConfig struct {
 	Evidence  bool     `yaml:"evidence"`
 	Pod       string   `yaml:"pod"`
 	Container string   `yaml:"container"`
+	Inventory string   `yaml:"inventory"`
 
-	podTemplate *core.PodTemplateSpec
+	podTemplate  *core.PodTemplateSpec
+	selection    *testSelection
+	fixtureHash  string
+	templateHash string
+	replay       *replayPlan
 }
 
 func loadConfig(root string) (config, error) {
@@ -82,6 +87,9 @@ func loadConfig(root string) (config, error) {
 		}
 		if test.Report != "junit" && test.Report != "ctrf" {
 			return cfg, fmt.Errorf("test %q requires report format junit or ctrf", test.Name)
+		}
+		if test.Inventory != "" && (test.Inventory == "." || !filepath.IsLocal(test.Inventory)) {
+			return cfg, fmt.Errorf("test %q requires a source-relative inventory path", test.Name)
 		}
 		if test.Events != "" && test.Events != "test2json" {
 			return cfg, fmt.Errorf("test %q has unsupported event format %q", test.Name, test.Events)
