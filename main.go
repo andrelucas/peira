@@ -1,0 +1,241 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := runCLI(ctx, os.Args[1:], ".", os.Stdout, os.Stderr)
+	cancel()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.Writer) error {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Fprintln(stdout, "Usage: peira run [options] from the source-tree root")
+		return nil
+	}
+	if len(args) == 0 || args[0] != "run" {
+		return errors.New("usage: peira run [options] from the source-tree root")
+	}
+	flags := flag.NewFlagSet("peira run", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	group := flags.String("group", "", "run a named group")
+	filter := flags.String("filter", "", "select test names containing this text")
+	label := flags.String("label", "", "select tests with this label")
+	kubeconfig := flags.String("kubeconfig", "", "path to a kubeconfig file")
+	contextName := flags.String("context", "", "kubeconfig context")
+	output := flags.String("output", filepath.Join(root, ".peira", "results"), "parent directory for run reports")
+	if err := flags.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %v", flags.Args())
+	}
+	cfg, err := loadConfig(root)
+	if err != nil {
+		return err
+	}
+	tests, err := selectTests(cfg, *group, *filter, *label)
+	if err != nil {
+		return err
+	}
+	fixtures := map[string]bool{}
+	for _, test := range tests {
+		if test.Fixture != "" {
+			fixtures[test.Fixture] = true
+		}
+	}
+	for fixture := range fixtures {
+		if _, err := os.Stat(cfg.Fixtures[fixture]); err != nil {
+			return err
+		}
+	}
+	if len(fixtures) > 0 {
+		if _, err := exec.LookPath("kapp"); err != nil {
+			return fmt.Errorf("selected fixtures require kapp: %w", err)
+		}
+	}
+	api, err := openCluster(*kubeconfig, *contextName)
+	if err != nil {
+		return fmt.Errorf("load Kubernetes context: %w", err)
+	}
+	if err := os.MkdirAll(*output, 0700); err != nil {
+		return err
+	}
+	runDir, err := os.MkdirTemp(*output, "run-")
+	if err != nil {
+		return err
+	}
+	report := api.run(ctx, cfg, tests, runDir, stdout)
+	path := filepath.Join(runDir, "report.json")
+	if err := writeReport(path, report); err != nil {
+		return fmt.Errorf("write combined CTRF report: %w", err)
+	}
+	summary := report.Results.Summary
+	failures := summary.Failed > 0 || len(report.Results.Errors) > 0
+	verdict := "passed"
+	if failures {
+		verdict = "failed"
+	}
+	fmt.Fprintf(stdout, "Run %s · %d passed, %d failed, %d skipped, %d run errors\nReport: %s\n",
+		verdict, summary.Passed, summary.Failed, summary.Skipped, len(report.Results.Errors), path)
+	if failures {
+		return errors.New("Peira run failed")
+	}
+	return nil
+}
+
+type workloadResult struct {
+	Name      string `json:"name"`
+	Namespace string `json:"namespace,omitempty"`
+	Format    string `json:"format"`
+	Status    string `json:"status"`
+	ExitCode  *int32 `json:"exitCode,omitempty"`
+	Admitted  int64  `json:"admitted,omitempty"`
+	Finished  int64  `json:"finished,omitempty"`
+}
+
+type completion struct {
+	index      int
+	namespace  string
+	result     jobResult
+	admitted   int64
+	finished   int64
+	cleaned    bool
+	cleanupErr error
+}
+
+func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir string, stdout io.Writer) ctrfReport {
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(parent, cfg.Timeout)
+	defer cancel()
+	runID := strings.ToLower(rand.Text())
+	report := ctrfReport{ReportFormat: "CTRF", SpecVersion: "0.3.0", RunID: runID, Results: reportResults{
+		Tool: reportTool{Name: "peira"}, Tests: []testCase{}, Extra: map[string]any{"kubeContext": c.context},
+	}}
+	workloads := make([]workloadResult, len(tests))
+	addError := func(stage string, err error) {
+		report.Results.Errors = append(report.Results.Errors, reportError{Message: err.Error(), Extra: map[string]any{"stage": stage}})
+		fmt.Fprintf(stdout, "ERROR    %s: %s\n", stage, err)
+	}
+	record := func(event completion, blocked bool) {
+		test, result := tests[event.index], event.result
+		status := "PASS"
+		if result.err != nil {
+			status = "ERROR"
+			if blocked {
+				status = "BLOCKED"
+			}
+			report.Results.Errors = append(report.Results.Errors, reportError{
+				Message: result.err.Error(), Extra: map[string]any{"workload": test.Name},
+			})
+		}
+		counts := summarize(result.cases)
+		if counts.Failed > 0 {
+			status = "FAIL"
+		}
+		if counts.Pending > 0 || counts.Other > 0 {
+			addError(test.Name, errors.New("report has cases without a terminal outcome"))
+			if status == "PASS" {
+				status = "ERROR"
+			}
+		}
+		if status == "PASS" && counts.Skipped > 0 && counts.Passed == 0 {
+			status = "SKIP"
+		}
+		for _, testCase := range result.cases {
+			identity, _ := json.Marshal([]any{test.Name, testCase.Suite, testCase.Name, testCase.TestID})
+			testCase.TestID = fmt.Sprintf("%x", sha256.Sum256(identity))
+			testCase.Suite = append([]string{test.Name}, testCase.Suite...)
+			report.Results.Tests = append(report.Results.Tests, testCase)
+		}
+		workloads[event.index] = workloadResult{Name: test.Name, Namespace: event.namespace, Status: strings.ToLower(status), Format: test.Report, ExitCode: result.exitCode, Admitted: event.admitted, Finished: event.finished}
+		fmt.Fprintf(stdout, "%-8s %s", status, test.Name)
+		if result.err != nil {
+			fmt.Fprintf(stdout, "  %s", result.err)
+		}
+		fmt.Fprintln(stdout)
+	}
+	fmt.Fprintf(stdout, "Running %d tests on %s, up to %d at a time\n", len(tests), c.context, cfg.Concurrency)
+	finished := make(chan completion, cfg.Concurrency)
+	next, active := 0, 0
+	for next < len(tests) || active > 0 {
+		for next < len(tests) && active < cfg.Concurrency && ctx.Err() == nil {
+			index := next
+			next++
+			test := tests[index]
+			name := fmt.Sprintf("peira-%s-%d", runID, index+1)
+			testDir := filepath.Join(dir, fmt.Sprintf("test-%d", index+1))
+			if err := os.Mkdir(testDir, 0700); err != nil {
+				record(completion{index: index, result: jobResult{err: err}}, true)
+				cancel()
+				break
+			}
+			event := completion{index: index, namespace: name, admitted: time.Now().UnixMilli()}
+			namespace, err := c.newNamespace(ctx, name, runID)
+			if err != nil {
+				event.result.err = fmt.Errorf("create namespace %s: %w", name, err)
+				record(event, true)
+				cancel()
+				break
+			}
+			fmt.Fprintf(stdout, "START    %s  %s\n", test.Name, namespace.Name)
+			active++
+			go func() {
+				event.result = c.runTest(ctx, cfg, namespace.Name, test, testDir)
+				finished <- event
+				cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(parent), 60*time.Second)
+				event.cleanupErr = c.cleanup(cleanupCtx, namespace, test.Fixture, testDir)
+				stop()
+				event.cleaned, event.finished = true, time.Now().UnixMilli()
+				finished <- event
+			}()
+		}
+		if active == 0 {
+			break
+		}
+		event := <-finished
+		if !event.cleaned {
+			record(event, event.result.blocked)
+			continue
+		}
+		active--
+		workloads[event.index].Finished = event.finished
+		if event.cleanupErr != nil {
+			addError("cleanup "+event.namespace, event.cleanupErr)
+			cancel()
+		}
+	}
+	for ; next < len(tests); next++ {
+		record(completion{index: next, result: jobResult{err: fmt.Errorf("run ended before admission: %w", ctx.Err())}}, true)
+	}
+	if err := ctx.Err(); err != nil {
+		addError("execution", err)
+	}
+	report.Results.Extra["workloads"] = workloads
+	report.Results.Summary = summarize(report.Results.Tests)
+	report.Results.Summary.Start, report.Results.Summary.Stop = started.UnixMilli(), time.Now().UnixMilli()
+	return report
+}

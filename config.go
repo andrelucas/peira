@@ -1,0 +1,104 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+	"k8s.io/apimachinery/pkg/util/validation"
+)
+
+type config struct {
+	DefaultGroup string            `yaml:"defaultGroup"`
+	Concurrency  int               `yaml:"concurrency"`
+	Timeout      time.Duration     `yaml:"timeout"`
+	Fixtures     map[string]string `yaml:"fixtures"`
+	Tests        []testConfig      `yaml:"tests"`
+}
+
+type testConfig struct {
+	Name     string   `yaml:"name"`
+	Groups   []string `yaml:"groups"`
+	Labels   []string `yaml:"labels"`
+	Priority int      `yaml:"priority"`
+	Fixture  string   `yaml:"fixture"`
+	Image    string   `yaml:"image"`
+	Command  []string `yaml:"command"`
+	Report   string   `yaml:"report"`
+}
+
+func loadConfig(root string) (config, error) {
+	cfg := config{Concurrency: 1, Timeout: 3 * time.Minute}
+	path := filepath.Join(root, ".peira", "config.yaml")
+	file, err := os.Open(path)
+	if err != nil {
+		return cfg, err
+	}
+	defer file.Close()
+	decoder := yaml.NewDecoder(file)
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&cfg); err != nil {
+		return cfg, fmt.Errorf("read %s: %w", path, err)
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return cfg, fmt.Errorf("%s must contain one YAML document", path)
+	}
+	if cfg.Concurrency < 1 || cfg.Timeout <= 0 || len(cfg.Tests) == 0 {
+		return cfg, fmt.Errorf("positive concurrency and timeout and at least one test are required")
+	}
+	for name, manifest := range cfg.Fixtures {
+		if len(validation.IsDNS1123Label(name)) != 0 || manifest == "." || !filepath.IsLocal(manifest) {
+			return cfg, fmt.Errorf("fixture %q requires a DNS label and a source-relative manifest path", name)
+		}
+		cfg.Fixtures[name] = filepath.Join(root, manifest)
+	}
+	seen := make(map[string]bool, len(cfg.Tests))
+	defaultGroupExists := cfg.DefaultGroup == ""
+	for _, test := range cfg.Tests {
+		if strings.TrimSpace(test.Name) == "" || seen[test.Name] {
+			return cfg, fmt.Errorf("test names must be nonempty and unique: %q", test.Name)
+		}
+		seen[test.Name] = true
+		defaultGroupExists = defaultGroupExists || slices.Contains(test.Groups, cfg.DefaultGroup)
+		if strings.TrimSpace(test.Image) == "" || len(test.Command) == 0 || test.Command[0] == "" {
+			return cfg, fmt.Errorf("test %q requires an image and command", test.Name)
+		}
+		if test.Report != "junit" && test.Report != "ctrf" {
+			return cfg, fmt.Errorf("test %q requires report format junit or ctrf", test.Name)
+		}
+		if test.Fixture != "" && cfg.Fixtures[test.Fixture] == "" {
+			return cfg, fmt.Errorf("test %q references undefined fixture %q", test.Name, test.Fixture)
+		}
+	}
+	if !defaultGroupExists {
+		return cfg, fmt.Errorf("default group %q has no tests", cfg.DefaultGroup)
+	}
+	return cfg, nil
+}
+
+func selectTests(cfg config, group, filter, label string) ([]testConfig, error) {
+	if group == "" {
+		group = cfg.DefaultGroup
+	}
+	var selected []testConfig
+	for _, test := range cfg.Tests {
+		if group != "" && !slices.Contains(test.Groups, group) {
+			continue
+		}
+		if !strings.Contains(test.Name, filter) || label != "" && !slices.Contains(test.Labels, label) {
+			continue
+		}
+		selected = append(selected, test)
+	}
+	if len(selected) == 0 {
+		return nil, fmt.Errorf("no tests match group %q, name filter %q and label %q", group, filter, label)
+	}
+	sort.SliceStable(selected, func(i, j int) bool { return selected[i].Priority > selected[j].Priority })
+	return selected, nil
+}

@@ -1,0 +1,59 @@
+defaultGroup: smoke
+concurrency: 2
+timeout: 3m
+fixtures:
+  http: .peira/http.yaml
+tests:
+  - name: smoke/health
+    groups: [smoke]
+    labels: [http]
+    fixture: http
+    image: peira-selftest:dev
+    command: [/selftest, health, junit]
+    report: junit
+  - name: smoke/read-marker
+    groups: [smoke]
+    labels: [http, marker]
+    fixture: http
+    image: peira-selftest:dev
+    command: [/selftest, marker, ctrf]
+    report: ctrf
+  - name: parallel/one
+    groups: [parallel]
+    labels: [http]
+    fixture: http
+    image: peira-selftest:dev
+    command: [/selftest, marker, junit]
+    report: junit
+  - name: parallel/two
+    groups: [parallel]
+    labels: [http]
+    fixture: http
+    image: peira-selftest:dev
+    command: [/selftest, marker, ctrf]
+    report: ctrf
+  - name: parallel/three
+    groups: [parallel]
+    labels: [http]
+    fixture: http
+    image: peira-selftest:dev
+    command: [/selftest, marker, junit]
+    report: junit
+  - name: parallel/high-priority
+    groups: [parallel]
+    labels: [http]
+    priority: 10
+    fixture: http
+    image: peira-selftest:dev
+    command: [/selftest, marker, ctrf]
+    report: ctrf
+  - name: controls/failed-junit
+    groups: [controls]
+    image: peira-selftest:dev
+    command: [/selftest, failure, junit]
+    report: junit
+  - name: controls/failed-ctrf
+    groups: [controls]
+    image: peira-selftest:dev
+    command: [/selftest, failure, ctrf]
+    report: ctrf

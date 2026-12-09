@@ -1,0 +1,19 @@
+schema: spec-driven
+
+context: |
+  Language: English
+  All artifacts must be written in English.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  Peira is a Kubernetes-based testing tool for multiple projects, with Sirocco as an intended user. The core workflow must be usable without a subscription.
+  Direct development is the default. Implementation begins after the user explicitly says to build.
+  During direct development, update the affected contracts and acceptance scenarios as part of each change to public behavior. These records are the basis for a future independent build.
+
+rules:
+  proposal:
+    - State the capability being changed, who owns it, and the public contracts it affects.
+  specs:
+    - Capture observable requirements and acceptance scenarios together. Cover success and relevant failure, recovery, and compatibility behavior.
+    - Link each executable acceptance check to the requirement it demonstrates when that check exists. Keep the expected outcome independent of private implementation choices.
+  design:
+    - Record public interfaces, supplied inputs, and external dependencies with their owners and relevant versions or compatibility bounds as those become known.
+    - Keep open questions explicit. Record private implementation decisions as design context and limit binding constraints to what callers or acceptance actually depend on.

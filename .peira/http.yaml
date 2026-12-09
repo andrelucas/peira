@@ -1,0 +1,61 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fixture
+data:
+  marker: peira-ready
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fixture
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: peira-fixture
+  template:
+    metadata:
+      labels:
+        app: peira-fixture
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: http
+          image: peira-selftest:dev
+          command: [/selftest, serve]
+          ports:
+            - containerPort: 8080
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 1
+          volumeMounts:
+            - name: marker
+              mountPath: /fixture
+              readOnly: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+      volumes:
+        - name: marker
+          configMap:
+            name: fixture
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fixture
+spec:
+  selector:
+    app: peira-fixture
+  ports:
+    - port: 8080
+      targetPort: 8080
