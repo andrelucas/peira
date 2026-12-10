@@ -38,7 +38,7 @@ Peira SHALL discover its configuration at a standard location in the source tree
 
 ### Requirement: Declarative fixtures
 
-Peira SHALL assign each selected test a disposable namespace, manage its fixture manifests with kapp, wait for readiness before starting the test workload, and reclaim its resources after collecting available evidence.
+Peira SHALL assign each selected test a uniquely named disposable namespace, manage its fixture manifests with kapp, wait for readiness before starting the test workload, and reclaim its resources after collecting available evidence. The namespace SHALL carry the configured workload or case name in a `peira.dev/test` label value adapted to Kubernetes label rules and the exact name in a `peira.dev/test` annotation.
 
 #### Scenario: Independent fixture instances
 

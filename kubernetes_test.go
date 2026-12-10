@@ -36,6 +36,19 @@ func (output testOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func TestNamespaceTestLabel(t *testing.T) {
+	for _, check := range []struct{ name, label string }{
+		{"Smoke.Read_2", "Smoke.Read_2"},
+		{"/smoke/check health/", "smoke-check-health"},
+		{strings.Repeat("a", 62) + "/worker", strings.Repeat("a", 62)},
+		{"δοκιμή", "test"},
+	} {
+		if got := testNameLabel(check.name); got != check.label {
+			t.Errorf("testNameLabel(%q) = %q, want %q", check.name, got, check.label)
+		}
+	}
+}
+
 func TestGatedFixtureAdmission(t *testing.T) {
 	t.Run("terminal reports", func(t *testing.T) { testGatedFixtureAdmission(t, false, false) })
 	t.Run("live failure continues by default", func(t *testing.T) { testGatedFixtureAdmission(t, true, false) })
@@ -164,6 +177,12 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 			for _, container := range job.Spec.Template.Spec.Containers {
 				for _, env := range container.Env {
 					if env.Name == "PEIRA_TEST_ID" {
+						if got := namespaces[ns].Annotations["peira.dev/test"]; got != env.Value {
+							t.Errorf("namespace %s test annotation = %q, want %q", ns, got, env.Value)
+						}
+						if got, want := namespaces[ns].Labels["peira.dev/test"], strings.ReplaceAll(env.Value, "/", "-"); got != want {
+							t.Errorf("namespace %s test label = %q, want %q", ns, got, want)
+						}
 						selected[ns] = env.Value
 						started <- admission{ns, env.Value}
 					}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/wait"
 	batchclient "k8s.io/client-go/kubernetes/typed/batch/v1"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -61,11 +63,28 @@ func openCluster(kubeconfig, contextName string) (cluster, error) {
 	return cluster{core: coreAPI, batch: batchAPI, rest: restConfig, kubeconfig: kubeconfig, context: contextName}, nil
 }
 
-func (c cluster) newNamespace(ctx context.Context, name, runID string) (*core.Namespace, error) {
+func (c cluster) newNamespace(ctx context.Context, name, runID, testName string) (*core.Namespace, error) {
 	return c.core.Namespaces().Create(ctx, &core.Namespace{ObjectMeta: meta.ObjectMeta{
-		Name:   name,
-		Labels: map[string]string{"app.kubernetes.io/managed-by": "peira", "peira.dev/run": runID},
+		Name: name,
+		Labels: map[string]string{
+			"app.kubernetes.io/managed-by": "peira",
+			"peira.dev/run":                runID,
+			"peira.dev/test":               testNameLabel(testName),
+		},
+		Annotations: map[string]string{"peira.dev/test": testName},
 	}}, meta.CreateOptions{})
+}
+
+var invalidLabelCharacters = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
+
+func testNameLabel(name string) string {
+	const separators = "-_."
+	name = strings.Trim(invalidLabelCharacters.ReplaceAllString(name, "-"), separators)
+	name = strings.TrimRight(name[:min(len(name), validation.LabelValueMaxLength)], separators)
+	if name == "" {
+		return "test"
+	}
+	return name
 }
 
 func (c cluster) kapp(ctx context.Context, operation, namespace, name, manifest, output string) error {

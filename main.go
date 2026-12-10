@@ -360,7 +360,7 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 			}
 			workloads[index].ArtifactDir = artifactDir
 			event := completion{index: index, namespace: name, admitted: time.Now().UnixMilli()}
-			namespace, err := c.newNamespace(ctx, name, runID)
+			namespace, err := c.newNamespace(ctx, name, runID, test.Name)
 			if err != nil {
 				event.result.err = fmt.Errorf("create namespace %s: %w", name, err)
 				record(event, true)

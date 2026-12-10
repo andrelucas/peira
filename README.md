@@ -17,6 +17,13 @@ go build -o peira .
 
 Peira reads [`.peira/config.yaml`](.peira/config.yaml). Workloads declare either an inline image and command or a `pod` file, and choose `junit` or `ctrf` as their report format. `--group` selects a group, `--filter` matches part of the test name, and `--label` matches one label. Without a group override, Peira uses `defaultGroup` if configured. The `concurrency` limit counts each test from namespace creation through verified namespace removal. Higher `priority` values are admitted first.
 
+Each disposable namespace has a unique name and a `peira.dev/test` label that appears in the **Labels** column of Headlamp's Namespaces list. The label value fits Kubernetes label rules, so `smoke/health` appears as `smoke-health`. The `peira.dev/test` annotation contains the exact configured workload or case name. Use `kubectl` to see those exact names.
+
+```sh
+kubectl get namespaces -l app.kubernetes.io/managed-by=peira \
+  -o 'custom-columns=NAMESPACE:.metadata.name,TEST:.metadata.annotations.peira\.dev/test'
+```
+
 By default, test containers write one report smaller than 4 KiB at `PEIRA_REPORT_PATH`. Peira combines reports into CTRF 0.3.0 and keeps raw reports and logs in `.peira/results/`. It accepts JUnit XML and CTRF 0.2.0 and 0.3.0. Peira exits zero for a complete run with zero failures.
 
 Set `events: test2json` on a workload that writes Go test events as JSON lines to container output. Peira prints the first named failure and its available assertion output while the Job is running. The workload also supplies its final JUnit or CTRF report. With `--fail-fast`, Peira stops admitting queued workloads after a failure, lists them as `not_run`, and lets admitted workloads finish and clean up.
