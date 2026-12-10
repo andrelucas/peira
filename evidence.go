@@ -197,8 +197,19 @@ func (c cluster) copyEvidence(ctx context.Context, namespace string, pod *core.P
 }
 
 func (c cluster) execEvidence(ctx context.Context, namespace, pod string, stdout io.Writer, command ...string) error {
+	var stderr bytes.Buffer
+	if err := c.execContainer(ctx, namespace, pod, evidenceContainer, stdout, &stderr, command...); err != nil {
+		if ctx.Err() == nil && stderr.Len() > 0 {
+			return fmt.Errorf("exec %s: %w: %s", command[0], err, strings.TrimSpace(stderr.String()))
+		}
+		return fmt.Errorf("exec %s: %w", command[0], err)
+	}
+	return nil
+}
+
+func (c cluster) execContainer(ctx context.Context, namespace, pod, container string, stdout, stderr io.Writer, command ...string) error {
 	endpoint := c.core.RESTClient().Post().Namespace(namespace).Resource("pods").Name(pod).SubResource("exec").
-		VersionedParams(&core.PodExecOptions{Container: evidenceContainer, Command: command, Stdout: true, Stderr: true}, scheme.ParameterCodec).URL()
+		VersionedParams(&core.PodExecOptions{Container: container, Command: command, Stdout: true, Stderr: true}, scheme.ParameterCodec).URL()
 	websocket, err := remotecommand.NewWebSocketExecutor(c.rest, http.MethodGet, endpoint.String())
 	if err != nil {
 		return err
@@ -213,14 +224,7 @@ func (c cluster) execEvidence(ctx context.Context, namespace, pod string, stdout
 	if err != nil {
 		return err
 	}
-	var stderr bytes.Buffer
-	if err := executor.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: stdout, Stderr: &stderr}); err != nil {
-		if ctx.Err() == nil && stderr.Len() > 0 {
-			return fmt.Errorf("exec %s: %w: %s", command[0], err, strings.TrimSpace(stderr.String()))
-		}
-		return fmt.Errorf("exec %s: %w", command[0], err)
-	}
-	return nil
+	return executor.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: stdout, Stderr: stderr})
 }
 
 type archiveWriter struct {

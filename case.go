@@ -31,6 +31,7 @@ type caseSession struct {
 	name      string
 	dir       string
 	onFailure func(*liveFailure)
+	debug     *debugSession
 	mu        sync.Mutex
 	jobs      map[string]*activeCaseJob
 	order     []*activeCaseJob
@@ -59,6 +60,10 @@ func (s *caseSession) start(request caseJobRequest) (caseJobHandle, error) {
 	}
 	launch := rand.Text()
 	job.Annotations[launchAnnotation] = launch
+	if s.debug != nil && job.Name == s.debug.job {
+		test.debug = s.debug
+		s.debug.apply(&job, test)
+	}
 	api := s.cluster.batch.Jobs(s.namespace)
 	created, err := api.Create(s.ctx, &job, meta.CreateOptions{})
 	if err != nil {
@@ -121,7 +126,11 @@ func (s *caseSession) finish() ([]caseJobResult, error) {
 		}
 	}
 	if len(unfinished) != 0 {
-		ctx, stop := context.WithTimeout(context.WithoutCancel(s.ctx), 15*time.Second)
+		timeout := 15 * time.Second
+		if s.debug != nil {
+			timeout = 45 * time.Second
+		}
+		ctx, stop := context.WithTimeout(context.WithoutCancel(s.ctx), timeout)
 		defer stop()
 		stopped := make(chan error, len(unfinished))
 		for _, job := range unfinished {
@@ -219,7 +228,7 @@ func (c cluster) runCase(ctx context.Context, cfg config, namespace string, test
 	sessionCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	session := &caseSession{ctx: sessionCtx, cluster: c, namespace: namespace, name: test.Name, dir: dir,
-		onFailure: onFailure, jobs: make(map[string]*activeCaseJob)}
+		onFailure: onFailure, debug: test.debug, jobs: make(map[string]*activeCaseJob)}
 	socket, closeServer, err := session.serve()
 	if err != nil {
 		result.err, result.blocked = err, true
@@ -247,6 +256,9 @@ func (c cluster) driveCase(ctx context.Context, cfg config, test testConfig, nam
 	}
 	cmd := c.caseCommand(ctx, cfg, test, namespace, dir, test.Driver)
 	cmd.Env = append(cmd.Env, "PEIRA_BIN="+bin, "PEIRA_CASE_SOCKET="+socket, "PEIRA_REPORT_PATH="+reportPath)
+	if test.debug != nil {
+		cmd.Env = append(cmd.Env, "PEIRA_DEBUG_JOB="+test.debug.job, "PEIRA_DEBUG_TIMEOUT="+test.debug.duration.String())
+	}
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := errors.Join(cmd.Run(), log.Close()); err != nil {
 		return fmt.Errorf("case driver: %w (see %s)", err, log.Name())

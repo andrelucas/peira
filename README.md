@@ -119,6 +119,47 @@ jq '.results.extra.workloads[]
        log: ($case.artifactDir + "/" + .log)}' PATH_TO_REPORT
 ```
 
+## Debugging a test
+
+`peira debug` uses the selected workload's normal fixtures and starts a worker under a project-supplied debugger. For a multi-Job case, use `--job NAME` to target one Job. The project supplies the debugger, test binary, symbols, and native test arguments.
+
+Configure named `debug` profiles on the workload. The C++ self-test uses this profile.
+
+```yaml
+debug:
+  lldb:
+    command: [/usr/local/bin/start-lldb]
+    args: [/usr/local/bin/native-cpp]
+    port: 2345
+    protocol: gdb-remote
+    readyLog: 'LLDB listening on '
+```
+
+`command` replaces the selected worker's executable. Omitted `args` and `image` keep the worker's configured values. Peira sets `PEIRA_DEBUG_PORT` from `port`. Start the debugger listening on loopback inside the Pod and emit the `readyLog` marker once it can accept a connection. This lets Peira wait without opening a debugger client connection.
+
+```sh
+peira debug --workload debug/cpp --debugger lldb --local-port 53127 --json
+```
+
+`--debugger` selects a configured profile and can be omitted when there is only one. Peira allocates a free loopback port when `--local-port` is omitted or zero. It forwards the port to the selected Pod using kubeconfig. Connect LLDB, GDB, or a compatible frontend to the returned address using the profile's protocol. With `--json`, stdout carries the `debug_ready` and `debug_finished` events as JSON lines and stderr carries run progress. The ready event and the Job's `debug.json` contain the address, protocol, Job and Pod UIDs, and artifact directory.
+
+The configured run timeout bounds startup. `--session-timeout` defaults to 30 minutes after the debugger is ready. A case driver also receives `PEIRA_DEBUG_JOB` and `PEIRA_DEBUG_TIMEOUT` so it can account for its own waiting limits. The test harness controls any deadline inside its own process. On completion, Peira collects the normal report. Cancelling records an interrupted attempt and retains available logs and evidence before cleanup. Use a fresh selection when the debug profile specifies a separate image. Replay requires the original worker image.
+
+### Attach to a running child process
+
+Start the case with `--attach` to run its normal worker command and wait for a debugger request. When the worker is running, Peira emits `debug_target` with a `session` path. Wait until the behavior you want to inspect occurs, then select the process inside that worker.
+
+```sh
+peira debug --attach --workload debug/live-child --job worker --debugger delve --json
+peira debug attach --session PATH_TO_DEBUG_TARGET --process /usr/local/bin/stalled-worker
+```
+
+`debug attach` accepts one exact absolute executable path or an explicit `--pid`. Executable lookup uses `sh` and `readlink` in the worker. If several processes use the same executable, use `--pid` to choose one. The command returns the `debug_ready` JSON with the resolved PID. The original Job and Pod keep running in the original fixture namespace.
+
+For live attach, a profile supplies `attachCommand`. Peira substitutes `{pid}` and `{port}` in its literal arguments, runs it in the selected worker, and watches its output for `readyLog`. The bundled Delve profile runs `dlv attach` and retains its output separately in `debuggerLog`. The worker image needs the debugger installed. The profile can set `ptrace: true` to add `SYS_PTRACE` to that debug worker if the cluster's security policy permits it. The kubeconfig identity needs access to `pods/portforward` and, for live attach, `pods/exec`.
+
+In attach mode the session timeout starts at `debug_target`, allowing time for the worker to reach the state you want to inspect. Peira accepts one successful debugger launch per attempt. After it finishes or you cancel the case, Peira closes the tunnel and collects the normal artifacts and any available debugger log.
+
 ## Self-tests
 
 The local cluster needs permission to create disposable namespaces and manage their contents. Install kapp on the caller's `PATH` and make the self-test images available to the cluster. Docker Desktop's local Kubernetes cluster can use the image tags built below. Set `GOARCH` to the cluster architecture if it differs from the build machine.
@@ -165,5 +206,17 @@ CGO_ENABLED=0 GOOS=linux go build -o selftest/peira-selftest ./selftest
 docker build -t peira-selftest:case-v1 selftest
 ./peira run --context docker-desktop --group case
 ```
+
+Build the smoke fixture image above before running the Rust or live attach cases. Build the native test images and local driver from this checkout.
+
+```sh
+go build -o selftest/peira-debug-case ./selftest/debug/case
+docker build -t peira-debugtest:v2 selftest/debug
+docker build -t peira-live-debugtest:v1 selftest/debug/live
+./peira debug --context docker-desktop --workload debug/cpp
+./peira debug --context docker-desktop --workload debug/rust --job worker
+```
+
+For C++ or Rust, load the matching `native-cpp` or `native-rust` executable from the image's `/usr/local/bin` into your local LLDB and connect with `gdb-remote ADDRESS`. Both binaries retain debug information. Break on `cpp_checkpoint` or `rust_checkpoint`, inspect `value`, then continue to the final report. For live attach, the Go child waits at `main.waitForRelease`. After inspecting it with Delve, create `/tmp/peira-release` inside the worker and continue. The child will write its original report. [Native test sources](selftest/debug) · [Live child source](selftest/debug/live/stalled.go)
 
 `go test ./...` checks config selection, both report formats, replay input validation, and namespace admission and cleanup using controlled Job completion.

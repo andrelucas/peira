@@ -2,6 +2,7 @@
 /peira
 /selftest/peira-selftest
 /selftest/peira-case
+/selftest/peira-debug-case
 /selftest/replay/inventory.json
 /selftest/replay/replay.test
 /selftest/replay/test2json

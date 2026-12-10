@@ -25,21 +25,22 @@ type config struct {
 }
 
 type testConfig struct {
-	Name      string   `yaml:"name"`
-	Groups    []string `yaml:"groups"`
-	Labels    []string `yaml:"labels"`
-	Priority  int      `yaml:"priority"`
-	Fixture   string   `yaml:"fixture"`
-	Image     string   `yaml:"image"`
-	Command   []string `yaml:"command"`
-	Report    string   `yaml:"report"`
-	Events    string   `yaml:"events"`
-	Evidence  bool     `yaml:"evidence"`
-	Pod       string   `yaml:"pod"`
-	Container string   `yaml:"container"`
-	Inventory string   `yaml:"inventory"`
-	Driver    []string `yaml:"driver"`
-	Renderer  []string `yaml:"fixtureRenderer"`
+	Name      string                  `yaml:"name"`
+	Groups    []string                `yaml:"groups"`
+	Labels    []string                `yaml:"labels"`
+	Priority  int                     `yaml:"priority"`
+	Fixture   string                  `yaml:"fixture"`
+	Image     string                  `yaml:"image"`
+	Command   []string                `yaml:"command"`
+	Report    string                  `yaml:"report"`
+	Events    string                  `yaml:"events"`
+	Evidence  bool                    `yaml:"evidence"`
+	Pod       string                  `yaml:"pod"`
+	Container string                  `yaml:"container"`
+	Inventory string                  `yaml:"inventory"`
+	Driver    []string                `yaml:"driver"`
+	Renderer  []string                `yaml:"fixtureRenderer"`
+	Debuggers map[string]debugProfile `yaml:"debug"`
 
 	podTemplate  *core.PodTemplateSpec
 	selection    *testSelection
@@ -47,6 +48,7 @@ type testConfig struct {
 	templateHash string
 	replay       *replayPlan
 	caseJob      bool
+	debug        *debugSession
 }
 
 func loadConfig(root string) (config, error) {
@@ -108,6 +110,16 @@ func loadConfig(root string) (config, error) {
 		}
 		if test.Fixture != "" && cfg.Fixtures[test.Fixture] == "" {
 			return cfg, fmt.Errorf("test %q references undefined fixture %q", test.Name, test.Fixture)
+		}
+		for name, profile := range test.Debuggers {
+			if strings.TrimSpace(name) == "" || (len(profile.Command) == 0 && len(profile.AttachCommand) == 0) ||
+				(len(profile.Command) != 0 && profile.Command[0] == "") ||
+				(len(profile.AttachCommand) != 0 && (profile.AttachCommand[0] == "" || !slices.ContainsFunc(profile.AttachCommand, func(arg string) bool {
+					return strings.Contains(arg, "{pid}")
+				}))) ||
+				profile.Port < 1 || profile.Port > 65535 || strings.TrimSpace(profile.Protocol) == "" || strings.TrimSpace(profile.ReadyLog) == "" {
+				return cfg, fmt.Errorf("test %q debug profile %q requires port, protocol, readyLog, and a command or attachCommand with {pid}", test.Name, name)
+			}
 		}
 	}
 	if !defaultGroupExists {

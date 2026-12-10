@@ -37,14 +37,17 @@ func main() {
 }
 
 func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.Writer) error {
+	if len(args) >= 2 && args[0] == "debug" && args[1] == "attach" {
+		return runAttachCLI(ctx, args[2:], stdout, stderr)
+	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Fprintln(stdout, "Usage: peira run [options] from the source-tree root")
+		fmt.Fprintln(stdout, "Usage: peira run [options] or peira debug --workload NAME [options] from the source-tree root")
 		return nil
 	}
-	if len(args) == 0 || args[0] != "run" {
+	if len(args) == 0 || (args[0] != "run" && args[0] != "debug") {
 		return errors.New("usage: peira run [options] from the source-tree root")
 	}
-	flags := flag.NewFlagSet("peira run", flag.ContinueOnError)
+	flags := flag.NewFlagSet("peira "+args[0], flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	group := flags.String("group", "", "run a named group")
 	filter := flags.String("filter", "", "select test names containing this text")
@@ -56,6 +59,20 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	kubeconfig := flags.String("kubeconfig", "", "path to a kubeconfig file")
 	contextName := flags.String("context", "", "kubeconfig context")
 	output := flags.String("output", filepath.Join(root, ".peira", "results"), "parent directory for run reports")
+	var debugger, debugJob string
+	var localPort int
+	var debugTimeout time.Duration
+	var debugJSON bool
+	var debugAttach bool
+	debugging := args[0] == "debug"
+	if debugging {
+		flags.StringVar(&debugger, "debugger", "", "configured debugger profile")
+		flags.StringVar(&debugJob, "job", "", "Job name to debug in a case")
+		flags.IntVar(&localPort, "local-port", 0, "local loopback port (0 allocates a free port)")
+		flags.DurationVar(&debugTimeout, "session-timeout", 30*time.Minute, "debug time after the worker is ready")
+		flags.BoolVar(&debugJSON, "json", false, "write debugger events as JSON lines")
+		flags.BoolVar(&debugAttach, "attach", false, "run normally and wait for a live process attach request")
+	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -64,6 +81,9 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %v", flags.Args())
+	}
+	if debugging && (*workload == "" || localPort < 0 || localPort > 65535 || debugTimeout <= 0) {
+		return errors.New("debug requires --workload, a valid local port, and a positive session timeout")
 	}
 	if (*rootName != "" || *replay != "") && *workload == "" {
 		return errors.New("--root and --replay require --workload")
@@ -87,6 +107,19 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 			return fmt.Errorf("no workload named %q", *workload)
 		}
 		tests = []testConfig{cfg.Tests[index]}
+	}
+	var debug *debugSession
+	if debugging {
+		name, profile, err := tests[0].debugger(debugger, debugJob, *replay != "", debugAttach)
+		if err != nil {
+			return err
+		}
+		debug = &debugSession{profile: profile, name: name, job: debugJob, localPort: localPort,
+			startup: cfg.Timeout, duration: debugTimeout, attach: debugAttach}
+		if debugJSON {
+			debug.events = stdout
+			stdout = stderr
+		}
 	}
 	fixtures := map[string]string{}
 	needsKapp := false
@@ -140,16 +173,39 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	if err != nil {
 		return err
 	}
-	report := api.run(ctx, cfg, tests, runDir, stdout, *failFast)
-	path := filepath.Join(runDir, "report.json")
-	if err := writeJSON(path, report); err != nil {
-		return fmt.Errorf("write combined CTRF report: %w", err)
+	if debug != nil {
+		ctx = debug.start(ctx)
+		defer debug.cancel(nil)
+		tests[0].debug = debug
 	}
+	report := api.run(ctx, cfg, tests, runDir, stdout, *failFast)
 	summary := report.Results.Summary
 	failures := summary.Failed > 0 || len(report.Results.Errors) > 0
 	verdict := "passed"
 	if failures {
 		verdict = "failed"
+	}
+	if debug != nil {
+		cause := context.Cause(ctx)
+		if failures && (errors.Is(cause, context.Canceled) || (debug.isActive() && errors.Is(cause, context.DeadlineExceeded))) {
+			verdict = "interrupted"
+		}
+		report.Results.Extra["debugStatus"] = verdict
+	}
+	path := filepath.Join(runDir, "report.json")
+	if err := writeJSON(path, report); err != nil {
+		return fmt.Errorf("write combined CTRF report: %w", err)
+	}
+	if debugJSON {
+		absolutePath, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		if err := json.NewEncoder(debug.events).Encode(map[string]string{
+			"event": "debug_finished", "runId": report.RunID, "status": verdict, "report": absolutePath,
+		}); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintf(stdout, "Run %s · %d passed, %d failed, %d skipped, %d run errors\nReport: %s\n",
 		verdict, summary.Passed, summary.Failed, summary.Skipped, len(report.Results.Errors), path)
@@ -190,7 +246,17 @@ type completion struct {
 
 func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir string, stdout io.Writer, failFast bool) ctrfReport {
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(parent, cfg.Timeout)
+	var debug *debugSession
+	if len(tests) == 1 {
+		debug = tests[0].debug
+	}
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if debug != nil {
+		ctx, cancel = context.WithCancel(parent)
+	} else {
+		ctx, cancel = context.WithTimeout(parent, cfg.Timeout)
+	}
 	defer cancel()
 	runID := strings.ToLower(rand.Text())
 	report := ctrfReport{ReportFormat: "CTRF", SpecVersion: "0.3.0", RunID: runID, Results: reportResults{
@@ -211,6 +277,9 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 		outputMu.Lock()
 		defer outputMu.Unlock()
 		fmt.Fprintf(stdout, format, args...)
+	}
+	if debug != nil {
+		debug.runID, debug.print = runID, print
 	}
 	var admissionClosed atomic.Bool
 	closeAdmission := func() {
@@ -355,8 +424,15 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 	for ; next < len(tests); next++ {
 		record(completion{index: next, result: jobResult{err: fmt.Errorf("run ended before admission: %w", ctx.Err())}}, true)
 	}
-	if err := ctx.Err(); err != nil {
+	if err := context.Cause(ctx); err != nil {
 		addError("execution", err)
+	}
+	if debug != nil {
+		if info := debug.info(); info != nil {
+			report.Results.Extra["debug"] = info
+		} else if len(report.Results.Errors) == 0 {
+			addError("debug", errors.New("selected Job never produced a ready debugger"))
+		}
 	}
 	report.Results.Extra["workloads"] = workloads
 	report.Results.Summary = summarize(report.Results.Tests)

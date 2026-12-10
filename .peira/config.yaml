@@ -110,3 +110,39 @@ tests:
     fixtureRenderer: [selftest/peira-case, render-error]
     driver: [selftest/peira-case, drive]
     report: junit
+  - name: debug/cpp
+    groups: [debug]
+    image: peira-debugtest:v2
+    command: [/usr/local/bin/native-cpp]
+    report: junit
+    debug:
+      lldb:
+        command: [/usr/local/bin/start-lldb]
+        args: [/usr/local/bin/native-cpp]
+        port: 2345
+        protocol: gdb-remote
+        readyLog: 'LLDB listening on '
+  - name: debug/rust
+    groups: [debug]
+    fixture: http
+    driver: [selftest/peira-debug-case]
+    report: junit
+    debug:
+      lldb:
+        command: [/usr/local/bin/start-lldb]
+        args: [/usr/local/bin/native-rust, rust_worker, --exact]
+        port: 2345
+        protocol: gdb-remote
+        readyLog: 'LLDB listening on '
+  - name: debug/live-child
+    groups: [debug-attach]
+    fixture: http
+    driver: [selftest/peira-debug-case, live]
+    report: junit
+    debug:
+      delve:
+        attachCommand: [/usr/local/bin/dlv, --headless, '--listen=127.0.0.1:{port}', --api-version=2, attach, '{pid}']
+        port: 2345
+        protocol: dap
+        readyLog: 'API server listening at:'
+        ptrace: true

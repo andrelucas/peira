@@ -24,17 +24,6 @@ type caseReply struct {
 }
 
 func (s *caseSession) serve() (string, func(), error) {
-	// Unix sockets have short paths on macOS. MkdirTemp keeps the socket private.
-	dir, err := os.MkdirTemp("/tmp", "peira-case-")
-	if err != nil {
-		return "", nil, err
-	}
-	path := filepath.Join(dir, "control.sock")
-	listener, err := net.Listen("unix", path)
-	if err != nil {
-		os.RemoveAll(dir)
-		return "", nil, err
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /start", func(w http.ResponseWriter, r *http.Request) {
 		var request caseJobRequest
@@ -54,8 +43,23 @@ func (s *caseSession) serve() (string, func(), error) {
 		result, err := s.await(r.Context(), handle)
 		writeCaseReply(w, caseReply{Result: &result}, err)
 	})
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second,
-		BaseContext: func(net.Listener) context.Context { return s.ctx }}
+	return serveLocalControl(s.ctx, mux)
+}
+
+func serveLocalControl(ctx context.Context, handler http.Handler) (string, func(), error) {
+	// Unix sockets have short paths on macOS. MkdirTemp keeps the socket private.
+	dir, err := os.MkdirTemp("/tmp", "peira-control-")
+	if err != nil {
+		return "", nil, err
+	}
+	path := filepath.Join(dir, "control.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		os.RemoveAll(dir)
+		return "", nil, err
+	}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -123,26 +127,8 @@ func runJobCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if socket == "" {
 		return errors.New("peira job requires an active case driver")
 	}
-	payload, err := json.Marshal(request)
-	if err != nil {
-		return err
-	}
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://peira/"+args[0], bytes.NewReader(payload))
-	if err != nil {
-		return err
-	}
-	dialer := net.Dialer{}
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return dialer.DialContext(ctx, "unix", socket)
-	}}
-	defer transport.CloseIdleConnections()
-	response, err := (&http.Client{Transport: transport}).Do(httpRequest)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
 	var reply caseReply
-	if err := json.NewDecoder(response.Body).Decode(&reply); err != nil {
+	if err := postLocalControl(ctx, socket, args[0], request, &reply); err != nil {
 		return err
 	}
 	if reply.Error != "" {
@@ -156,4 +142,26 @@ func runJobCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return encoder.Encode(reply.Result)
 	}
 	return errors.New("case driver received an incomplete response")
+}
+
+func postLocalControl(ctx context.Context, socket, operation string, request, reply any) error {
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://peira/"+operation, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	dialer := net.Dialer{}
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, "unix", socket)
+	}}
+	defer transport.CloseIdleConnections()
+	response, err := (&http.Client{Transport: transport}).Do(httpRequest)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	return json.NewDecoder(response.Body).Decode(reply)
 }

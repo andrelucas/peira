@@ -135,14 +135,18 @@ func (c cluster) startJob(ctx context.Context, namespace, name string, test test
 	if test.Evidence {
 		deadline += int64(evidenceWindow.Seconds()) + 5
 	}
-	return c.batch.Jobs(namespace).Create(ctx, &batch.Job{
+	job := &batch.Job{
 		ObjectMeta: meta.ObjectMeta{Name: name},
 		Spec: batch.JobSpec{
 			BackoffLimit:          &backoff,
 			ActiveDeadlineSeconds: &deadline,
 			Template:              test.jobTemplate(namespace),
 		},
-	}, meta.CreateOptions{})
+	}
+	if test.debug != nil {
+		test.debug.apply(job, test)
+	}
+	return c.batch.Jobs(namespace).Create(ctx, job, meta.CreateOptions{})
 }
 
 type jobResult struct {
@@ -214,6 +218,25 @@ func (c cluster) observeJob(ctx context.Context, namespace string, job *batch.Jo
 			result.err = errors.Join(result.err, fmt.Errorf("replay worker image digest is %q, want %q", result.identity.ImageDigest, test.replay.digest))
 		}
 	}()
+	if debug := test.debug; debug != nil {
+		debugCtx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if err := c.serveDebugger(debugCtx, namespace, job, test, dir); err != nil && debugCtx.Err() == nil {
+				debug.cancel(fmt.Errorf("debugger for Job %s: %w", job.Name, err))
+			}
+		}()
+		defer func() {
+			stop()
+			<-done
+			if !test.caseJob && result.condition == nil {
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+				defer cancel()
+				result.err = errors.Join(result.err, c.stopCaseJob(cleanupCtx, namespace, job))
+			}
+		}()
+	}
 	if test.Events != "test2json" {
 		return collect(ctx, namespace, job, test, dir)
 	}
@@ -235,12 +258,14 @@ func (c cluster) observeJob(ctx context.Context, namespace string, job *batch.Jo
 func (c cluster) collectJob(ctx context.Context, namespace string, job *batch.Job, test testConfig, output string) jobResult {
 	condition, waitErr := c.waitJob(ctx, namespace, job)
 	result := jobResult{condition: condition, err: waitErr}
+	retainPartial := test.caseJob || test.debug != nil
 	if !test.caseJob {
-		if waitErr != nil {
+		if waitErr != nil && !retainPartial {
 			return result
 		}
-		result.err = jobFailure(condition)
-	} else {
+		result.err = errors.Join(result.err, jobFailure(condition))
+	}
+	if retainPartial {
 		var stop context.CancelFunc
 		ctx, stop = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer stop()
@@ -259,7 +284,7 @@ func (c cluster) collectJob(ctx context.Context, namespace string, job *batch.Jo
 	container := test.testContainer()
 	result.observePod(pod, container)
 	state := containerState(pod, container)
-	if !test.caseJob || state != nil && (state.Running != nil || state.Terminated != nil) {
+	if !retainPartial || state != nil && (state.Running != nil || state.Terminated != nil) {
 		result.err = errors.Join(result.err, c.saveLogs(ctx, namespace, pod.Name, container, filepath.Join(output, job.Name+".log")))
 	}
 	var terminated *core.ContainerStateTerminated

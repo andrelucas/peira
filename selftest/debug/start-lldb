@@ -1,0 +1,6 @@
+#!/bin/bash
+set -o pipefail
+
+# LLDB reports its bound port as a NUL-terminated string.
+lldb-server gdbserver --pipe 3 "127.0.0.1:${PEIRA_DEBUG_PORT}" -- "$@" 3>&1 |
+    tr '\000' '\n' | sed -u '1s/^/LLDB listening on /'
