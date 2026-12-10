@@ -1,0 +1,37 @@
+# Live Allure reporting
+
+## Purpose
+
+Let developers inspect completed Kubernetes test outcomes in Allure while the rest of a Peira run executes.
+
+## ADDED Requirements
+
+### Requirement: Display completed workload outcomes during a run
+
+Peira SHALL offer `peira run --allure-live` to start an Allure Report 3 watcher on loopback and publish the normalized results of each workload when collection finishes. For a multi-Job case, this milestone is the collection of the case driver's verdict. Peira SHALL publish collected assertion details and execution errors.
+
+#### Scenario: Inspect a completed workload while another is still running
+
+- **WHEN** Peira collects a completed workload's report while another workload is still running
+- **THEN** its outcomes are available in the Allure viewer before the combined CTRF report is finalized
+
+[Gated admission check](../../../../../kubernetes_test.go)
+
+#### Scenario: Allure is missing
+
+- **WHEN** the caller requests live reporting and the Allure executable is unavailable
+- **THEN** Peira reports the missing executable before creating a test namespace
+
+### Requirement: Keep the final result available after the live session
+
+Peira SHALL stop its watcher when the run ends and retain the exported outcomes and final Allure report alongside the combined CTRF report. On an Allure error, Peira SHALL retain the available test records and report the error separately from the test verdict.
+
+#### Scenario: A test fails in a live reporting run
+
+- **WHEN** a workload records a failure while Allure live reporting is enabled
+- **THEN** the failure appears in the final Allure report and Peira returns the recorded failing test verdict
+
+#### Scenario: Cancel a live reporting run
+
+- **WHEN** the caller cancels a live reporting run
+- **THEN** Peira attempts its normal cleanup, retains the available results, and shuts down the live viewer

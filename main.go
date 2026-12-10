@@ -64,6 +64,7 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	var debugTimeout time.Duration
 	var debugJSON bool
 	var debugAttach bool
+	var liveAllure bool
 	debugging := args[0] == "debug"
 	if debugging {
 		flags.StringVar(&debugger, "debugger", "", "configured debugger profile")
@@ -72,6 +73,8 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		flags.DurationVar(&debugTimeout, "session-timeout", 30*time.Minute, "debug time after the worker is ready")
 		flags.BoolVar(&debugJSON, "json", false, "write debugger events as JSON lines")
 		flags.BoolVar(&debugAttach, "attach", false, "run normally with optional live debugger attachment")
+	} else {
+		flags.BoolVar(&liveAllure, "allure-live", false, "show completed results in a live Allure Report 3 viewer")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -173,12 +176,22 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	if err != nil {
 		return err
 	}
+	var allure *allureLive
+	var publish func([]testCase, string)
+	if liveAllure {
+		allure, err = startAllureLive(ctx, runDir, stderr)
+		if err != nil {
+			return err
+		}
+		defer allure.stop()
+		publish = allure.publish
+	}
 	if debug != nil {
 		ctx = debug.start(ctx)
 		defer debug.cancel(nil)
 		tests[0].debug = debug
 	}
-	report := api.run(ctx, cfg, tests, runDir, stdout, *failFast)
+	report := api.run(ctx, cfg, tests, runDir, stdout, *failFast, publish)
 	summary := report.Results.Summary
 	failures := summary.Failed > 0 || len(report.Results.Errors) > 0
 	verdict := "passed"
@@ -209,10 +222,14 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	}
 	fmt.Fprintf(stdout, "Run %s · %d passed, %d failed, %d skipped, %d run errors\nReport: %s\n",
 		verdict, summary.Passed, summary.Failed, summary.Skipped, len(report.Results.Errors), path)
-	if failures {
-		return errors.New("Peira run failed")
+	var allureErr error
+	if allure != nil {
+		allureErr = allure.finish(ctx, stdout)
 	}
-	return nil
+	if failures {
+		return errors.Join(errors.New("Peira run failed"), allureErr)
+	}
+	return allureErr
 }
 
 type workloadResult struct {
@@ -244,7 +261,7 @@ type completion struct {
 	cleanupErr error
 }
 
-func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir string, stdout io.Writer, failFast bool) ctrfReport {
+func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir string, stdout io.Writer, failFast bool, publish func([]testCase, string)) ctrfReport {
 	started := time.Now()
 	var debug *debugSession
 	if len(tests) == 1 {
@@ -289,6 +306,9 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 	}
 	addError := func(stage string, err error) {
 		report.Results.Errors = append(report.Results.Errors, reportError{Message: err.Error(), Extra: map[string]any{"stage": stage}})
+		if publish != nil {
+			publish(nil, stage+": "+err.Error())
+		}
 		print("ERROR    %s: %s\n", stage, err)
 	}
 	record := func(event completion, blocked bool) {
@@ -322,11 +342,19 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 		if status != "PASS" && status != "SKIP" {
 			closeAdmission()
 		}
+		firstCase := len(report.Results.Tests)
 		for _, testCase := range result.cases {
 			identity, _ := json.Marshal([]any{test.Name, testCase.Suite, testCase.Name, testCase.TestID})
 			testCase.TestID = fmt.Sprintf("%x", sha256.Sum256(identity))
 			testCase.Suite = append([]string{test.Name}, testCase.Suite...)
 			report.Results.Tests = append(report.Results.Tests, testCase)
+		}
+		if publish != nil {
+			message := ""
+			if result.err != nil {
+				message = test.Name + ": " + result.err.Error()
+			}
+			publish(report.Results.Tests[firstCase:], message)
 		}
 		workload := &workloads[event.index]
 		workload.jobIdentity = result.identity

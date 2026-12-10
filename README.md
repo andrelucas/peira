@@ -28,6 +28,17 @@ By default, test containers write one report smaller than 4 KiB at `PEIRA_REPORT
 
 Set `events: test2json` on a workload that writes Go test events as JSON lines to container output. Peira prints the first named failure and its available assertion output while the Job is running. The workload also supplies its final JUnit or CTRF report. With `--fail-fast`, Peira stops admitting queued workloads after a failure, lists them as `not_run`, and lets admitted workloads finish and clean up.
 
+## Live Allure report
+
+Install Allure Report 3 so `allure` is on your `PATH`. This workflow was tested with Allure 3.34.1.
+
+```sh
+npm install -g allure@3.34.1
+peira run --group smoke --allure-live
+```
+
+Open the loopback URL printed by Allure. The viewer updates as each workload's JUnit or CTRF results are collected. Multi-Job cases appear when their driver reports the case outcome. Execution errors appear under **Global Errors**. When Peira exits, the live viewer closes and the run directory retains `report.json`, `allure-results/`, and the rendered `allure-report/`. Reopen the finished report with `allure open PATH_TO_RUN/allure-report`.
+
 ## Full-sized evidence
 
 Set `evidence: true` on a workload to write its report to a file at `PEIRA_REPORT_PATH`. Put the raw event file and any selected diagnostics in `PEIRA_EVIDENCE_DIR`. Go test events can still go to container output for live feedback. A workload can tee them into the evidence directory to retain the full stream through log rotation.

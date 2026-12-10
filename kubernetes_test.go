@@ -242,6 +242,10 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 	diagnostic := make(chan string, 1)
 	notRun := make(chan string, len(tests))
 	output := t.TempDir()
+	allure := &allureLive{dir: output}
+	if err := os.Mkdir(filepath.Join(output, allureResultsDir), 0700); err != nil {
+		t.Fatal(err)
+	}
 	go func() {
 		complete <- api.run(ctx, cfg, tests, output, testOutput(func(line string) {
 			if strings.HasPrefix(line, "LIVE FAIL") {
@@ -250,7 +254,7 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 			if strings.HasPrefix(line, "NOT RUN") {
 				notRun <- line
 			}
-		}), failFast)
+		}), failFast, allure.publish)
 	}()
 	next := func() admission {
 		t.Helper()
@@ -311,6 +315,10 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 		mu.Unlock()
 		if !secondStillActive {
 			t.Fatal("teardown of the first namespace removed the second")
+		}
+		files, err := filepath.Glob(filepath.Join(output, allureResultsDir, "*-result.json"))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("expected one live Allure result with another Job gated, got %v, %v", files, err)
 		}
 		release(second.namespace)
 		fourth := next()
