@@ -17,6 +17,11 @@ Peira SHALL offer `peira run --allure-live` to start an Allure Report 3 watcher 
 
 [Gated admission check](../../../../../kubernetes_test.go)
 
+#### Scenario: Use a fixed port for forwarding
+
+- **WHEN** the caller supplies `--allure-port` with a nonzero port and enables live reporting
+- **THEN** the watcher serves the live report on that loopback port
+
 #### Scenario: Allure is missing
 
 - **WHEN** the caller requests live reporting and the Allure executable is unavailable
@@ -25,6 +30,11 @@ Peira SHALL offer `peira run --allure-live` to start an Allure Report 3 watcher 
 ### Requirement: Keep the final result available after the live session
 
 Peira SHALL stop its watcher when the run ends and retain the exported outcomes and final Allure report alongside the combined CTRF report. On an Allure error, Peira SHALL retain the available test records and report the error separately from the test verdict.
+
+#### Scenario: Open the saved report directly
+
+- **WHEN** Peira successfully renders the final Allure report
+- **THEN** Peira prints the absolute path to a single HTML report that opens in a browser after the watcher stops
 
 #### Scenario: A test fails in a live reporting run
 

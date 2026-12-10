@@ -2,8 +2,8 @@
 
 Peira's scheduler receives collected workload outcomes before it joins namespace cleanup. Publish the normalized cases and any collection error there. Use the case driver's completed report for a multi-Job case. Intermediate case Jobs may contribute evidence to that report.
 
-`peira run --allure-live` starts `allure watch` on `127.0.0.1` using a free port. Allure prints its URL and owns serving and refreshing the page. Start both Allure commands in the run directory with an explicit input directory. The watcher ingests existing files too so outcomes produced during startup are visible. The tested CLI version is Allure Report 3.34.1.
+`peira run --allure-live` starts `allure watch` on `127.0.0.1` using a free port by default. Pass a nonzero `--allure-port` to Allure so callers can set up port forwarding in advance. Allure prints its URL and owns serving and refreshing the page. Start both Allure commands in the run directory with an explicit input directory. The watcher ingests existing files too so outcomes produced during startup are visible. The tested CLI version is Allure Report 3.34.1.
 
 Publish native Allure result files atomically. Use the normalized Peira test ID as Allure's test case ID. Preserve the test name, suite, status, and assertion details. Retain a supplied duration as an excluded parameter because the reports may lack per-test timestamps. Record execution problems as Allure global errors.
 
-After writing the final CTRF report, stop the watcher and use `allure generate` to render from all files in the run directory. An Allure failure is a separate command error. The Kubernetes run can finish collecting and cleaning up before Peira returns it.
+After writing the final CTRF report, stop the watcher and use `allure generate` with the Awesome plugin's single-file option. Print the absolute path to `allure-report/index.html` so the caller can open it directly. An Allure failure is a separate command error. The Kubernetes run can finish collecting and cleaning up before Peira returns it.

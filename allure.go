@@ -29,17 +29,25 @@ type allureLive struct {
 	exportErr error
 }
 
-func startAllureLive(ctx context.Context, dir string, stderr io.Writer) (*allureLive, error) {
+func startAllureLive(ctx context.Context, dir string, port int, stderr io.Writer) (*allureLive, error) {
 	bin, err := exec.LookPath("allure")
 	if err != nil {
 		return nil, fmt.Errorf("--allure-live requires Allure Report 3 on PATH: %w", err)
 	}
+	dir, err = filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Allure run directory: %w", err)
+	}
 	if err := os.Mkdir(filepath.Join(dir, allureResultsDir), 0700); err != nil {
 		return nil, fmt.Errorf("create Allure results directory: %w", err)
 	}
+	args := []string{"watch", allureResultsDir, "--output", allureReportDir,
+		"--host", "127.0.0.1", "--preserve", "--no-new-only"}
+	if port != 0 {
+		args = append(args, "--port", strconv.Itoa(port))
+	}
 	watchCtx, cancel := context.WithCancel(ctx)
-	watch := exec.CommandContext(watchCtx, bin, "watch", allureResultsDir, "--output", allureReportDir,
-		"--host", "127.0.0.1", "--preserve", "--no-new-only")
+	watch := exec.CommandContext(watchCtx, bin, args...)
 	watch.Dir, watch.Stdout, watch.Stderr = dir, stderr, stderr
 	watch.WaitDelay = 3 * time.Second
 	if err := watch.Start(); err != nil {
@@ -67,15 +75,21 @@ func (a *allureLive) stop() {
 
 func (a *allureLive) finish(ctx context.Context, stdout io.Writer) error {
 	a.stop()
+	config := filepath.Join(a.dir, ".allure-final.json")
+	if err := os.WriteFile(config, []byte(`{"plugins":{"awesome":{"options":{"singleFile":true}}}}`), 0600); err != nil {
+		return errors.Join(a.watchErr, a.exportErr, fmt.Errorf("write final Allure configuration: %w", err))
+	}
+	defer os.Remove(config)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
 	defer cancel()
-	generate := exec.CommandContext(ctx, a.bin, "generate", allureResultsDir, "--output", allureReportDir, "--clean")
+	generate := exec.CommandContext(ctx, a.bin, "generate", allureResultsDir,
+		"--config", config, "--output", allureReportDir, "--clean")
 	generate.Dir, generate.Stdout, generate.Stderr = a.dir, a.stderr, a.stderr
 	err := generate.Run()
 	if err != nil {
 		err = fmt.Errorf("generate final Allure report: %w", err)
 	} else {
-		fmt.Fprintf(stdout, "Allure report: %s\n", filepath.Join(a.dir, allureReportDir))
+		fmt.Fprintf(stdout, "Allure report: %s\n", filepath.Join(a.dir, allureReportDir, "index.html"))
 	}
 	return errors.Join(a.watchErr, a.exportErr, err)
 }

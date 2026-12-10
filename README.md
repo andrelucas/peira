@@ -37,7 +37,9 @@ npm install -g allure@3.34.1
 peira run --group smoke --allure-live
 ```
 
-Open the loopback URL printed by Allure. The viewer updates as each workload's JUnit or CTRF results are collected. Multi-Job cases appear when their driver reports the case outcome. Execution errors appear under **Global Errors**. When Peira exits, the live viewer closes and the run directory retains `report.json`, `allure-results/`, and the rendered `allure-report/`. Reopen the finished report with `allure open PATH_TO_RUN/allure-report`.
+Open the loopback URL printed by Allure. By default Allure chooses a free port. For port forwarding, set a fixed port with `peira run --group smoke --allure-live --allure-port 5050`. The viewer listens on `127.0.0.1` on the machine running Peira.
+
+The viewer updates as each workload's JUnit or CTRF results are collected. Multi-Job cases appear when their driver reports the case outcome. Execution errors appear under **Global Errors**. When Peira exits, the live viewer closes and Peira prints the path to `allure-report/index.html`. Open that file directly in your browser. The run directory also retains `report.json` and `allure-results/`.
 
 ## Full-sized evidence
 

@@ -65,6 +65,7 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	var debugJSON bool
 	var debugAttach bool
 	var liveAllure bool
+	var allurePort int
 	debugging := args[0] == "debug"
 	if debugging {
 		flags.StringVar(&debugger, "debugger", "", "configured debugger profile")
@@ -75,6 +76,7 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		flags.BoolVar(&debugAttach, "attach", false, "run normally with optional live debugger attachment")
 	} else {
 		flags.BoolVar(&liveAllure, "allure-live", false, "show completed results in a live Allure Report 3 viewer")
+		flags.IntVar(&allurePort, "allure-port", 0, "Allure viewer loopback port (0 allocates a free port)")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -87,6 +89,12 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	}
 	if debugging && (*workload == "" || localPort < 0 || localPort > 65535 || debugTimeout <= 0) {
 		return errors.New("debug requires --workload, a valid local port, and a positive session timeout")
+	}
+	if allurePort < 0 || allurePort > 65535 {
+		return errors.New("--allure-port must be between 0 and 65535")
+	}
+	if allurePort != 0 && !liveAllure {
+		return errors.New("--allure-port requires --allure-live")
 	}
 	if (*rootName != "" || *replay != "") && *workload == "" {
 		return errors.New("--root and --replay require --workload")
@@ -179,7 +187,7 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	var allure *allureLive
 	var publish func([]testCase, string)
 	if liveAllure {
-		allure, err = startAllureLive(ctx, runDir, stderr)
+		allure, err = startAllureLive(ctx, runDir, allurePort, stderr)
 		if err != nil {
 			return err
 		}
