@@ -87,9 +87,8 @@ If a fixture Service must select Pods created later by the case driver, set `kap
 The driver receives `PEIRA_NAMESPACE`, `PEIRA_CONTEXT`, and `PEIRA_KUBECONFIG` when the caller supplied an explicit kubeconfig path. Standard kubeconfig environment and defaults are inherited. `PEIRA_BIN` points to the running Peira executable. Its `job` commands connect to the supervising case through a private local Unix socket inherited from the driver environment.
 
 ```sh
-"$PEIRA_BIN" job start < seed-job.yaml
-# Returns {"name":"seed","uid":"..."}
-"$PEIRA_BIN" job await seed JOB_UID
+seed_uid=$("$PEIRA_BIN" job start < seed-job.yaml | jq -er .uid)
+"$PEIRA_BIN" job await seed "$seed_uid"
 ```
 
 `start` accepts one `batch/v1` Job or `v1` Pod in YAML or JSON on stdin. Set `metadata.name` to a unique name within the case. Peira submits it in the case namespace and preserves Kubernetes worker settings and a Job's `spec.activeDeadlineSeconds`. Jobs use one non-retrying Pod with `restartPolicy: Never`. They use Kubernetes-generated selectors and stay under Peira's cleanup, so automatic Job TTLs and custom Job controllers are rejected. For several containers, pass `--container NAME` or name the worker `test`.
@@ -98,7 +97,27 @@ The driver receives `PEIRA_NAMESPACE`, `PEIRA_CONTEXT`, and `PEIRA_KUBECONFIG` w
 
 The driver writes the case's JUnit or CTRF report to `PEIRA_REPORT_PATH`. It can use the observed Job exit status and log to make assertions. Peira records each Job separately under `results.extra.workloads[].jobs`. Job collection and cleanup errors affect the case verdict.
 
-In Peira’s continuity self-test, the driver awaits the `seed` Job and reads a handle from its log. It starts an overlapping Job, waits for its readiness signal, replaces the fixture Pod, and awaits the overlapping Job. A fresh `read` Job receives the original handle in its environment. The driver checks that the handle still works and the PVC UID stayed the same, then writes the case report. [Self-test driver](selftest/case/main.go)
+### Worked example with a shared fixture
+
+Build the [case self-test](#self-tests), then run one case and note the `Report:` path it prints.
+
+```sh
+./peira run --context docker-desktop --workload case/continuity
+```
+
+Both workers use the same `case-fixture` Service on port `8080` in the case namespace. The driver starts `seed` once kapp reports the fixture ready, saves its Job UID, and awaits it to read a handle from its log. It then starts `overlap` with that handle and saves its Job UID. The `overlap` worker polls the Service for a replacement Pod UID before trying the read. The driver sees the worker's waiting message, replaces the fixture Pod, and awaits `overlap`. The Service name and port stay fixed throughout. [Case driver](selftest/case/main.go) · [Worker readiness check](selftest/case_worker.go)
+
+Each `jobUid` below matches the `uid` returned by `job start` and passed to `job await`. The query shows both Jobs in their shared namespace, along with their worker Pod UIDs and log paths relative to `report.json`.
+
+```sh
+jq '.results.extra.workloads[]
+    | select(.name == "case/continuity")
+    | {namespace, artifactDir} as $case
+    | .jobs[]
+    | select(.job == "seed" or .job == "overlap")
+    | {namespace: $case.namespace, job, jobUid, podUid, status,
+       log: ($case.artifactDir + "/" + .log)}' PATH_TO_REPORT
+```
 
 ## Self-tests
 
