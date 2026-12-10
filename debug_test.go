@@ -1,14 +1,22 @@
 package main
 
 import (
+	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	batch "k8s.io/api/batch/v1"
 	core "k8s.io/api/core/v1"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	batchclient "k8s.io/client-go/kubernetes/typed/batch/v1"
+	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/rest"
 )
 
 func TestDebugProfileSelection(t *testing.T) {
@@ -53,6 +61,43 @@ func TestLiveDebugPreservesWorkerCommand(t *testing.T) {
 	caps := worker.SecurityContext.Capabilities
 	if !slices.Equal(caps.Drop, []core.Capability{"ALL"}) || !slices.Equal(caps.Add, []core.Capability{"SYS_PTRACE"}) || *job.Spec.ActiveDeadlineSeconds <= 300 {
 		t.Fatalf("unexpected debug capability or deadline: %+v, %d", caps, *job.Spec.ActiveDeadlineSeconds)
+	}
+}
+
+func TestJobFinishesBeforeDebuggerIsReady(t *testing.T) {
+	client := &http.Client{Transport: testTransport(func(req *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		w.Header().Set("Content-Type", "application/json")
+		switch req.URL.Path {
+		case "/api/v1/namespaces/test/pods":
+			_, _ = io.WriteString(w, `{"items":[]}`)
+		case "/apis/batch/v1/namespaces/test/jobs/worker":
+			_, _ = io.WriteString(w, `{"metadata":{"uid":"job-uid"},"status":{"conditions":[{"type":"Complete","status":"True"}]}}`)
+		default:
+			t.Errorf("unexpected request %s", req.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+		return w.Result(), nil
+	})}
+	cfg := &rest.Config{Host: "http://peira.test"}
+	coreAPI, err := coreclient.NewForConfigAndClient(cfg, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batchAPI, err := batchclient.NewForConfigAndClient(cfg, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cluster{core: coreAPI, batch: batchAPI}
+	job := &batch.Job{ObjectMeta: meta.ObjectMeta{Name: "worker", UID: "job-uid"}}
+	test := testConfig{debug: &debugSession{attach: true}}
+	if err := c.serveDebugger(t.Context(), "test", job, test, t.TempDir()); err != nil {
+		t.Fatalf("optional attach failed: %v", err)
+	}
+	test.debug.attach = false
+	test.debug.profile.ReadyLog = "listening"
+	if err := c.serveDebugger(t.Context(), "test", job, test, t.TempDir()); !errors.Is(err, errJobFinishedBeforeDebugReady) {
+		t.Fatalf("start-paused Job finished without a ready debugger: %v", err)
 	}
 }
 

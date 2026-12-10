@@ -96,6 +96,9 @@ func runAttachCLI(ctx context.Context, args []string, stdout, stderr io.Writer) 
 func (c cluster) serveLiveDebugger(ctx context.Context, namespace string, job *batch.Job, test testConfig, dir string) error {
 	d := test.debug
 	pod, err := c.waitDebugger(ctx, namespace, job, test, "")
+	if errors.Is(err, errJobFinishedBeforeDebugReady) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

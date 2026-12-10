@@ -147,7 +147,7 @@ The configured run timeout bounds startup. `--session-timeout` defaults to 30 mi
 
 ### Attach to a running child process
 
-Start the case with `--attach` to run its normal worker command and wait for a debugger request. When the worker is running, Peira emits `debug_target` with a `session` path. Wait until the behavior you want to inspect occurs, then select the process inside that worker.
+Start the case with `--attach` to run its normal worker command with optional debugger attachment. When Peira observes the running worker, it emits `debug_target` with a `session` path. Wait until the behavior you want to inspect occurs, then select the process inside that worker. If the Job finishes without an attachment, the run keeps its ordinary verdict and exit status.
 
 ```sh
 peira debug --attach --workload debug/live-child --job worker --debugger delve --json

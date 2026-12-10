@@ -8,7 +8,7 @@ Connect a native debugger to an already-running process while retaining the fixt
 
 ### Requirement: Prepare a running Job for debugger attachment
 
-Peira SHALL offer a debug mode in which the selected worker starts with its normal command and arguments. It SHALL publish an attachment descriptor once that worker is running and keep its fixture for the bounded debug session.
+Peira SHALL offer a debug mode in which the selected worker starts with its normal command and arguments. It SHALL publish an attachment descriptor when it observes the worker running and keep its fixture for the bounded debug session.
 
 #### Scenario: Wait until the worker stalls
 
@@ -28,9 +28,14 @@ Peira SHALL accept a positive PID or an exact absolute executable path. It SHALL
 
 ### Requirement: Retain outcomes and clean up an attached session
 
-Peira SHALL retain debugger diagnostics separately from worker logs, keep an observed completed result, and close the tunnel and reclaim the fixture on completion or handled cancellation.
+Peira SHALL retain debugger diagnostics separately from worker logs, keep an observed completed result, and close the tunnel and reclaim the fixture on completion or handled cancellation. A selected Job that completes without a debugger attachment SHALL retain its ordinary verdict and exit status, including when it completes before an attachment descriptor is published.
 
 #### Scenario: Finish after inspecting a stalled process
 
 - **WHEN** an attached caller continues the process and it finishes the test
 - **THEN** Peira retains the normal outcome alongside the debugger log and reclaims the case namespace
+
+#### Scenario: Finish without attaching a debugger
+
+- **WHEN** the selected Job runs successfully and the caller makes no attach request
+- **THEN** Peira reports the ordinary passing result, exits zero, and reclaims the case namespace

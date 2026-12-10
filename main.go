@@ -71,7 +71,7 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		flags.IntVar(&localPort, "local-port", 0, "local loopback port (0 allocates a free port)")
 		flags.DurationVar(&debugTimeout, "session-timeout", 30*time.Minute, "debug time after the worker is ready")
 		flags.BoolVar(&debugJSON, "json", false, "write debugger events as JSON lines")
-		flags.BoolVar(&debugAttach, "attach", false, "run normally and wait for a live process attach request")
+		flags.BoolVar(&debugAttach, "attach", false, "run normally with optional live debugger attachment")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -431,7 +431,13 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 		if info := debug.info(); info != nil {
 			report.Results.Extra["debug"] = info
 		} else if len(report.Results.Errors) == 0 {
-			addError("debug", errors.New("selected Job never produced a ready debugger"))
+			if !debug.attach {
+				addError("debug", errors.New("selected Job never produced a ready debugger"))
+			} else if debug.job != "" && !slices.ContainsFunc(workloads[0].Jobs, func(job caseJobResult) bool {
+				return job.Job == debug.job && job.JobUID != ""
+			}) {
+				addError("debug", fmt.Errorf("case did not start the selected Job %q", debug.job))
+			}
 		}
 	}
 	report.Results.Extra["workloads"] = workloads

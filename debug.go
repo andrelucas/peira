@@ -179,6 +179,8 @@ func (d *debugSession) apply(job *batch.Job, test testConfig) {
 	job.Spec.ActiveDeadlineSeconds = &deadline
 }
 
+var errJobFinishedBeforeDebugReady = errors.New("Job finished before the debugger was ready")
+
 func (c cluster) waitDebugger(ctx context.Context, namespace string, job *batch.Job, test testConfig, marker string) (*core.Pod, error) {
 	var pod *core.Pod
 	container := test.testContainer()
@@ -208,7 +210,7 @@ func (c cluster) waitDebugger(ctx context.Context, namespace string, job *batch.
 		}
 		condition, err := c.jobCondition(ctx, namespace, job)
 		if condition != nil {
-			return false, errors.New("Job finished before the debugger was ready")
+			return false, errJobFinishedBeforeDebugReady
 		}
 		return false, err
 	})
