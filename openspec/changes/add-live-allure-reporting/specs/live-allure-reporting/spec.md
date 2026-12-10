@@ -45,3 +45,23 @@ Peira SHALL stop its watcher when the run ends and retain the exported outcomes 
 
 - **WHEN** the caller cancels a live reporting run
 - **THEN** Peira attempts its normal cleanup, retains the available results, and shuts down the live viewer
+
+### Requirement: Compare outcomes across runs
+
+Peira SHALL configure Allure's history file in the parent results directory. The watcher SHALL read that history without adding an entry. Each successful final render SHALL add one history entry while preserving entries from other concurrent runs.
+
+#### Scenario: Compare a filtered run on a different commit
+
+- **WHEN** two Allure-enabled runs share a results directory and a later run selects only some of the earlier tests on a different commit
+- **THEN** the final report has history for tests by identity across the commits
+- **AND** absent tests contribute no outcome to the later run
+
+#### Scenario: Two runs finish concurrently
+
+- **WHEN** two runs render their final Allure reports concurrently under the same results directory
+- **THEN** Allure history records both runs once
+
+#### Scenario: Final rendering fails
+
+- **WHEN** Allure fails during final rendering
+- **THEN** earlier history entries remain available for the next run

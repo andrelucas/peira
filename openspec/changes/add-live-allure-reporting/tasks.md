@@ -11,3 +11,8 @@
 - [x] 2.1 Document the live command and verify results appear while another workload is still running.
 - [x] 2.2 Verify final rendering, failure and cancellation handling, and the ordinary run path.
 - [x] 2.3 Open a single-file report directly in a browser after the live viewer stops.
+
+## 3. Run history
+
+- [x] 3.1 Wire Allure's shared history into the live viewer and final report.
+- [x] 3.2 Verify comparison across builds and selections, plus concurrent updates and failed rendering.

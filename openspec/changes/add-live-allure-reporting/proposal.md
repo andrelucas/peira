@@ -2,12 +2,13 @@
 
 ## Why
 
-Developers need to inspect completed outcomes while a long Kubernetes test run is still executing. Allure Report 3 already serves a live report from a directory of result files.
+Developers need to inspect completed outcomes while a long Kubernetes test run is still executing and compare outcomes across runs. Allure Report 3 already serves a live report from a directory of result files and renders trends from a history file.
 
 ## What Changes
 
 - Add `peira run --allure-live` to launch Allure Report 3 and publish completed workload outcomes during the run.
 - Keep the exported results and a final Allure report alongside the CTRF report.
+- Use the same Allure history for runs that share a results directory.
 
 ## Capabilities
 

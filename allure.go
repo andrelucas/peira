@@ -12,15 +12,20 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gofrs/flock"
 )
 
 const (
-	allureResultsDir = "allure-results"
-	allureReportDir  = "allure-report"
+	allureResultsDir  = "allure-results"
+	allureReportDir   = "allure-report"
+	allureConfigFile  = ".allure.json"
+	allureHistoryFile = "allure-history.jsonl"
 )
 
 type allureLive struct {
 	dir       string
+	history   string
 	bin       string
 	stderr    io.Writer
 	cancel    context.CancelFunc
@@ -41,8 +46,13 @@ func startAllureLive(ctx context.Context, dir string, port int, stderr io.Writer
 	if err := os.Mkdir(filepath.Join(dir, allureResultsDir), 0700); err != nil {
 		return nil, fmt.Errorf("create Allure results directory: %w", err)
 	}
+	history := filepath.Join(filepath.Dir(dir), allureHistoryFile)
+	config := filepath.Join(dir, allureConfigFile)
+	if err := writeJSON(config, map[string]any{"historyPath": history, "appendHistory": false}); err != nil {
+		return nil, fmt.Errorf("write Allure watcher configuration: %w", err)
+	}
 	args := []string{"watch", allureResultsDir, "--output", allureReportDir,
-		"--host", "127.0.0.1", "--preserve", "--no-new-only"}
+		"--config", config, "--host", "127.0.0.1", "--preserve", "--no-new-only"}
 	if port != 0 {
 		args = append(args, "--port", strconv.Itoa(port))
 	}
@@ -52,11 +62,13 @@ func startAllureLive(ctx context.Context, dir string, port int, stderr io.Writer
 	watch.WaitDelay = 3 * time.Second
 	if err := watch.Start(); err != nil {
 		cancel()
+		os.Remove(config)
 		return nil, fmt.Errorf("start Allure live viewer: %w", err)
 	}
-	a := &allureLive{dir: dir, bin: bin, stderr: stderr, cancel: cancel, done: make(chan struct{})}
+	a := &allureLive{dir: dir, history: history, bin: bin, stderr: stderr, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(a.done)
+		defer os.Remove(config)
 		err := watch.Wait()
 		if watchCtx.Err() == nil {
 			if err == nil {
@@ -75,23 +87,71 @@ func (a *allureLive) stop() {
 
 func (a *allureLive) finish(ctx context.Context, stdout io.Writer) error {
 	a.stop()
-	config := filepath.Join(a.dir, ".allure-final.json")
-	if err := os.WriteFile(config, []byte(`{"plugins":{"awesome":{"options":{"singleFile":true}}}}`), 0600); err != nil {
-		return errors.Join(a.watchErr, a.exportErr, fmt.Errorf("write final Allure configuration: %w", err))
-	}
-	defer os.Remove(config)
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
-	defer cancel()
-	generate := exec.CommandContext(ctx, a.bin, "generate", allureResultsDir,
-		"--config", config, "--output", allureReportDir, "--clean")
-	generate.Dir, generate.Stdout, generate.Stderr = a.dir, a.stderr, a.stderr
-	err := generate.Run()
-	if err != nil {
-		err = fmt.Errorf("generate final Allure report: %w", err)
-	} else {
+	err := a.generate(ctx)
+	if err == nil {
 		fmt.Fprintf(stdout, "Allure report: %s\n", filepath.Join(a.dir, allureReportDir, "index.html"))
 	}
 	return errors.Join(a.watchErr, a.exportErr, err)
+}
+
+func (a *allureLive) generate(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+	defer cancel()
+	lock := flock.New(a.history + ".lock")
+	if _, err := lock.TryLockContext(ctx, 100*time.Millisecond); err != nil {
+		return fmt.Errorf("lock Allure history: %w", err)
+	}
+	defer lock.Close()
+
+	// Allure rewrites the history in place. Let it update a copy and publish the
+	// complete file so running viewers can keep reading the last saved history.
+	staged, err := os.CreateTemp(a.dir, ".allure-history-*.jsonl")
+	if err != nil {
+		return fmt.Errorf("stage Allure history: %w", err)
+	}
+	defer os.Remove(staged.Name())
+	previousSize, err := copyAllureHistory(staged, a.history)
+	if err := errors.Join(err, staged.Close()); err != nil {
+		return fmt.Errorf("copy Allure history: %w", err)
+	}
+
+	config := filepath.Join(a.dir, allureConfigFile)
+	if err := writeJSON(config, map[string]any{
+		"historyPath": staged.Name(),
+		"plugins":     map[string]any{"awesome": map[string]any{"options": map[string]bool{"singleFile": true}}},
+	}); err != nil {
+		return fmt.Errorf("write final Allure configuration: %w", err)
+	}
+	defer os.Remove(config)
+	generate := exec.CommandContext(ctx, a.bin, "generate", allureResultsDir,
+		"--config", config, "--output", allureReportDir, "--clean")
+	generate.Dir, generate.Stdout, generate.Stderr = a.dir, a.stderr, a.stderr
+	if err := generate.Run(); err != nil {
+		return fmt.Errorf("generate final Allure report: %w", err)
+	}
+	info, err := os.Stat(staged.Name())
+	if err != nil {
+		return fmt.Errorf("read updated Allure history: %w", err)
+	}
+	if info.Size() <= previousSize {
+		return errors.New("Allure did not append the run to history")
+	}
+	if err := os.Rename(staged.Name(), a.history); err != nil {
+		return fmt.Errorf("save Allure history: %w", err)
+	}
+	return nil
+}
+
+func copyAllureHistory(dst io.Writer, path string) (int64, error) {
+	src, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer src.Close()
+	return io.Copy(dst, src)
 }
 
 func (a *allureLive) publish(cases []testCase, message string) {

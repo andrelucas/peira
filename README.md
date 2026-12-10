@@ -41,6 +41,8 @@ Open the loopback URL printed by Allure. By default Allure chooses a free port. 
 
 The viewer updates as each workload's JUnit or CTRF results are collected. Multi-Job cases appear when their driver reports the case outcome. Execution errors appear under **Global Errors**. When Peira exits, the live viewer closes and Peira prints the path to `allure-report/index.html`. Open that file directly in your browser. The run directory also retains `report.json` and `allure-results/`.
 
+Keep using the same results directory to compare runs. Open a test in Allure and choose **History** to see its previous outcomes. Allure reads and updates `allure-history.jsonl` in the results directory (`.peira/results/` by default, or the directory set by `--output`). In GitHub Actions, carry that file forward between runs. Allure follows test identities across commits and records only the outcomes collected in each run. Existing reports and results remain available in their individual run directories.
+
 ## Full-sized evidence
 
 Set `evidence: true` on a workload to write its report to a file at `PEIRA_REPORT_PATH`. Put the raw event file and any selected diagnostics in `PEIRA_EVIDENCE_DIR`. Go test events can still go to container output for live feedback. A workload can tee them into the evidence directory to retain the full stream through log rotation.
