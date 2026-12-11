@@ -43,20 +43,11 @@ A plain command produces one named result from the observed exit status. With `-
 
 The command prints the paths to its CTRF report, worker log, and any evidence archive. `--name` overrides the name derived from the executable. `--timeout` bounds cluster setup and execution and defaults to 10 minutes. The kubeconfig options and `--output` work as they do for `peira run`.
 
-## Live Allure report
+## Run results for other tools
 
-Install Allure Report 3 so `allure` is on your `PATH`. This workflow was tested with Allure 3.34.1.
+Peira prints the path to a CTRF `report.json` for each invocation. Give that file to a results consumer, or keep the whole run directory alongside it for raw reports, worker logs, and available evidence.
 
-```sh
-npm install -g allure@3.34.1
-peira run --group smoke --allure-live
-```
-
-Open the loopback URL printed by Allure. By default Allure chooses a free port. For port forwarding, set a fixed port with `peira run --group smoke --allure-live --allure-port 5050`. The viewer listens on `127.0.0.1` on the machine running Peira.
-
-The viewer updates as each workload's JUnit or CTRF results are collected. Multi-Job cases appear when their driver reports the case outcome. Execution errors appear under **Global Errors**. When Peira exits, the live viewer closes and Peira prints the path to `allure-report/index.html`. Open that file directly in your browser. The run directory also retains `report.json` and `allure-results/`.
-
-Keep using the same results directory to compare runs. Open a test in Allure and choose **History** to see its previous outcomes. Allure reads and updates `allure-history.jsonl` in the results directory (`.peira/results/` by default, or the directory set by `--output`). In GitHub Actions, carry that file forward between runs. Allure follows test identities across commits and records only the outcomes collected in each run. Existing reports and results remain available in their individual run directories.
+The report includes the run ID, start and stop times, normalized test IDs and outcomes, and execution errors. `results.extra.workloads` records each workload's collection time, artifact directory, and the observed Job, Pod, and image identities when available. Cases retain the identities of their individual Jobs. `results.extra.sourceCommit` records the source checkout's Git commit when available, including the checkout supplied through `peira once --workspace`. External consumers own report rendering and comparisons across runs.
 
 ## Full-sized evidence
 

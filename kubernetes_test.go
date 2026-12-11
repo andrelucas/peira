@@ -242,10 +242,6 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 	diagnostic := make(chan string, 1)
 	notRun := make(chan string, len(tests))
 	output := t.TempDir()
-	allure := &allureLive{dir: output}
-	if err := os.Mkdir(filepath.Join(output, allureResultsDir), 0700); err != nil {
-		t.Fatal(err)
-	}
 	go func() {
 		complete <- api.run(ctx, cfg, tests, output, testOutput(func(line string) {
 			if strings.HasPrefix(line, "LIVE FAIL") {
@@ -254,7 +250,7 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 			if strings.HasPrefix(line, "NOT RUN") {
 				notRun <- line
 			}
-		}), failFast, allure.publish)
+		}), failFast)
 	}()
 	next := func() admission {
 		t.Helper()
@@ -316,20 +312,17 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 		if !secondStillActive {
 			t.Fatal("teardown of the first namespace removed the second")
 		}
-		files, err := filepath.Glob(filepath.Join(output, allureResultsDir, "*-result.json"))
+		format := byName[first.test].Report
+		files, err := filepath.Glob(filepath.Join(output, "test-*", "test"+reportExtension(format)))
 		if err != nil || len(files) != 1 {
-			t.Fatalf("expected one live Allure result with another Job gated, got %v, %v", files, err)
+			t.Fatalf("expected one raw test report with another Job gated, got %v, %v", files, err)
 		}
 		data, err := os.ReadFile(files[0])
 		if err != nil {
 			t.Fatal(err)
 		}
-		var result struct {
-			Start int64 `json:"start"`
-			Stop  int64 `json:"stop"`
-		}
-		if err := json.Unmarshal(data, &result); err != nil || result.Start <= 0 || result.Stop < result.Start {
-			t.Fatalf("expected a dated live Allure result, got %+v, %v", result, err)
+		if cases, err := parseCases(format, string(data)); err != nil || len(cases) != 1 {
+			t.Fatalf("expected one case in the retained raw report, got %v, %v", cases, err)
 		}
 		release(second.namespace)
 		fourth := next()
@@ -346,6 +339,10 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 		first := workloads[0]
 		if first.PodUID == "" || first.JobUID == "" || first.ImageDigest != workerDigest || first.ArtifactDir != "test-1" {
 			t.Fatalf("missing workload identity: %+v", first)
+		}
+		if report.RunID == "" || first.Admitted < report.Results.Summary.Start || first.Collected < first.Admitted ||
+			first.Finished < first.Collected || first.Finished > report.Results.Summary.Stop {
+			t.Fatalf("missing run ID or invalid collection interval: run %q, workload %+v", report.RunID, first)
 		}
 		if live {
 			wantErrors = 1

@@ -73,8 +73,8 @@ func runOnceCLI(ctx context.Context, args []string, root string, stdout, stderr 
 	if err != nil {
 		return err
 	}
-	cfg := config{root: root, Concurrency: 1, Timeout: *timeout}
-	report := api.run(ctx, cfg, []testConfig{test}, runDir, stdout, false, nil)
+	cfg := config{root: *workspace, Concurrency: 1, Timeout: *timeout}
+	report := api.run(ctx, cfg, []testConfig{test}, runDir, stdout, false)
 	reportFile := filepath.Join(runDir, "report.json")
 	if err := writeJSON(reportFile, report); err != nil {
 		return fmt.Errorf("write combined CTRF report: %w", err)

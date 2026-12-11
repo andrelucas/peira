@@ -67,8 +67,6 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	var debugTimeout time.Duration
 	var debugJSON bool
 	var debugAttach bool
-	var liveAllure bool
-	var allurePort int
 	debugging := args[0] == "debug"
 	if debugging {
 		flags.StringVar(&debugger, "debugger", "", "configured debugger profile")
@@ -77,9 +75,6 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		flags.DurationVar(&debugTimeout, "session-timeout", 30*time.Minute, "debug time after the worker is ready")
 		flags.BoolVar(&debugJSON, "json", false, "write debugger events as JSON lines")
 		flags.BoolVar(&debugAttach, "attach", false, "run normally with optional live debugger attachment")
-	} else {
-		flags.BoolVar(&liveAllure, "allure-live", false, "show completed results in a live Allure Report 3 viewer")
-		flags.IntVar(&allurePort, "allure-port", 0, "Allure viewer loopback port (0 allocates a free port)")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -92,12 +87,6 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	}
 	if debugging && (*workload == "" || localPort < 0 || localPort > 65535 || debugTimeout <= 0) {
 		return errors.New("debug requires --workload, a valid local port, and a positive session timeout")
-	}
-	if allurePort < 0 || allurePort > 65535 {
-		return errors.New("--allure-port must be between 0 and 65535")
-	}
-	if allurePort != 0 && !liveAllure {
-		return errors.New("--allure-port requires --allure-live")
 	}
 	if (*rootName != "" || *replay != "") && *workload == "" {
 		return errors.New("--root and --replay require --workload")
@@ -187,22 +176,12 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	if err != nil {
 		return err
 	}
-	var allure *allureLive
-	var publish func([]testCase, string)
-	if liveAllure {
-		allure, err = startAllureLive(ctx, runDir, allurePort, stderr)
-		if err != nil {
-			return err
-		}
-		defer allure.stop()
-		publish = allure.publish
-	}
 	if debug != nil {
 		ctx = debug.start(ctx)
 		defer debug.cancel(nil)
 		tests[0].debug = debug
 	}
-	report := api.run(ctx, cfg, tests, runDir, stdout, *failFast, publish)
+	report := api.run(ctx, cfg, tests, runDir, stdout, *failFast)
 	summary := report.Results.Summary
 	failures := summary.Failed > 0 || len(report.Results.Errors) > 0
 	verdict := "passed"
@@ -233,14 +212,10 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	}
 	fmt.Fprintf(stdout, "Run %s · %d passed, %d failed, %d skipped, %d run errors\nReport: %s\n",
 		verdict, summary.Passed, summary.Failed, summary.Skipped, len(report.Results.Errors), path)
-	var allureErr error
-	if allure != nil {
-		allureErr = allure.finish(ctx, stdout)
-	}
 	if failures {
-		return errors.Join(errors.New("Peira run failed"), allureErr)
+		return errors.New("Peira run failed")
 	}
-	return allureErr
+	return nil
 }
 
 type workloadResult struct {
@@ -252,6 +227,7 @@ type workloadResult struct {
 	Reason          string          `json:"reason,omitempty"`
 	ExitCode        *int32          `json:"exitCode,omitempty"`
 	Admitted        int64           `json:"admitted,omitempty"`
+	Collected       int64           `json:"collected,omitempty"`
 	Finished        int64           `json:"finished,omitempty"`
 	FirstFailure    *liveFailure    `json:"firstFailure,omitempty"`
 	Selection       *testSelection  `json:"selection,omitempty"`
@@ -272,13 +248,26 @@ type completion struct {
 	namespace  string
 	result     jobResult
 	admitted   int64
+	collected  int64
 	finished   int64
 	cleaned    bool
 	cleanupErr error
 }
 
-func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir string, stdout io.Writer, failFast bool, publish func([]testCase, string)) ctrfReport {
+func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir string, stdout io.Writer, failFast bool) ctrfReport {
 	started := time.Now()
+	runID := strings.ToLower(rand.Text())
+	report := ctrfReport{ReportFormat: "CTRF", SpecVersion: "0.3.0", RunID: runID, Results: reportResults{
+		Tool: reportTool{Name: "peira"}, Tests: []testCase{}, Extra: map[string]any{"kubeContext": c.context},
+	}}
+	if cfg.root != "" {
+		metadata, stop := context.WithTimeout(parent, time.Second)
+		revision, err := exec.CommandContext(metadata, "git", "-C", cfg.root, "rev-parse", "--verify", "HEAD").Output()
+		stop()
+		if err == nil {
+			report.Results.Extra["sourceCommit"] = strings.TrimSpace(string(revision))
+		}
+	}
 	var debug *debugSession
 	if len(tests) == 1 {
 		debug = tests[0].debug
@@ -291,10 +280,6 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 		ctx, cancel = context.WithTimeout(parent, cfg.Timeout)
 	}
 	defer cancel()
-	runID := strings.ToLower(rand.Text())
-	report := ctrfReport{ReportFormat: "CTRF", SpecVersion: "0.3.0", RunID: runID, Results: reportResults{
-		Tool: reportTool{Name: "peira"}, Tests: []testCase{}, Extra: map[string]any{"kubeContext": c.context},
-	}}
 	workloads := make([]workloadResult, len(tests))
 	for i, test := range tests {
 		workloads[i] = workloadResult{
@@ -332,9 +317,6 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 	}
 	addError := func(stage string, err error) {
 		report.Results.Errors = append(report.Results.Errors, reportError{Message: err.Error(), Extra: map[string]any{"stage": stage}})
-		if publish != nil {
-			publish(nil, stage+": "+err.Error())
-		}
 		print("ERROR    %s: %s\n", stage, err)
 	}
 	record := func(event completion, blocked bool) {
@@ -368,19 +350,11 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 		if status != "PASS" && status != "SKIP" {
 			closeAdmission()
 		}
-		firstCase := len(report.Results.Tests)
 		for _, testCase := range result.cases {
 			identity, _ := json.Marshal([]any{test.Name, testCase.Suite, testCase.Name, testCase.TestID})
 			testCase.TestID = fmt.Sprintf("%x", sha256.Sum256(identity))
 			testCase.Suite = append([]string{test.Name}, testCase.Suite...)
 			report.Results.Tests = append(report.Results.Tests, testCase)
-		}
-		if publish != nil {
-			message := ""
-			if result.err != nil {
-				message = test.Name + ": " + result.err.Error()
-			}
-			publish(report.Results.Tests[firstCase:], message)
 		}
 		workload := &workloads[event.index]
 		workload.jobIdentity = result.identity
@@ -393,7 +367,7 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 			workload.FixtureSHA256 = result.fixtureHash
 		}
 		workload.Namespace, workload.Status, workload.ExitCode = event.namespace, strings.ToLower(status), result.exitCode
-		workload.Admitted, workload.Finished, workload.FirstFailure = event.admitted, event.finished, result.firstFailure
+		workload.Admitted, workload.Collected, workload.FirstFailure = event.admitted, event.collected, result.firstFailure
 		if result.err != nil {
 			print("%-8s %s  %s\n", status, test.Name, result.err)
 		} else {
@@ -449,6 +423,7 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 				} else {
 					event.result = c.runTest(ctx, cfg, namespace.Name, test, testDir, onFailure)
 				}
+				event.collected = time.Now().UnixMilli()
 				finished <- event
 				cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(parent), 60*time.Second)
 				event.cleanupErr = c.cleanup(cleanupCtx, namespace, fixture, testDir)

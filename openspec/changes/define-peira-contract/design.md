@@ -18,6 +18,7 @@ Keep enough information alongside direct development for an independent builder 
 - Workloads run as ordinary Kubernetes Jobs. The CLI admits selected tests in priority order and counts each towards the run's limit from namespace creation through verified removal. Kubernetes handles Pod placement.
 - The prototype accepts one small report per test container through the standard Pod termination message. The container writes it to `PEIRA_REPORT_PATH` with a size below 4 KiB. This lets the caller collect structured results and independent diagnostic logs through kubeconfig. Larger result files need a separate transport decision.
 - Import JUnit XML and CTRF 0.2.0 and 0.3.0 into a consolidated CTRF 0.3.0 report. Preserve the inputs in the run’s output directory. Report failures even when the originating workload exits zero, and record fixture, Job, collection, and cleanup errors at run level.
+- Write one CTRF receipt and retain the raw reports and evidence for each invocation. Record the source commit when available, observed Job, Pod, and image identities, and the time each workload's outcome was collected. External consumers own rendering and comparisons across runs.
 
 ## Prototype acceptance
 
@@ -38,4 +39,4 @@ These are discussion points for the run lifecycle. Agreed guarantees belong in t
 
 - Define collection for reports and artifacts larger than the Kubernetes termination message limit.
 - Define caller-supplied namespace ownership and recovery after a client disappears.
-- Define future historical reporting and cluster-wide limits across multiple runs.
+- Define cluster-wide limits across independently invoked runs.

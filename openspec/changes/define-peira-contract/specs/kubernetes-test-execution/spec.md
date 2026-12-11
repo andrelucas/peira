@@ -69,7 +69,7 @@ Peira SHALL select tests by group and narrow the selection by name or label befo
 
 ### Requirement: Consolidated report and reliable verdict
 
-Peira SHALL accept JUnit XML and CTRF reports, show outcomes as test workloads finish, and export a consolidated CTRF report. A zero exit status SHALL mean the selected run is complete with zero failures, including fixture, collection, and cleanup failures.
+Peira SHALL accept JUnit XML and CTRF reports, show outcomes as test workloads finish, and export a consolidated CTRF report for each invocation with the available run, workload, Job, Pod, image, timing, and selection information. A zero exit status SHALL mean the selected run is complete with zero failures, including fixture, collection, and cleanup failures.
 
 #### Scenario: Combine both report formats
 
@@ -86,3 +86,10 @@ Peira SHALL accept JUnit XML and CTRF reports, show outcomes as test workloads f
 
 - **WHEN** a selected workload has no complete report or cleanup cannot be verified
 - **THEN** Peira records the run error and exits nonzero
+
+#### Scenario: Hand off a run to an external consumer
+
+- **WHEN** the caller runs Peira with an output directory that contains results from other invocations
+- **THEN** Peira writes the current run's report and artifacts in a fresh run directory
+- **AND** the report identifies the run and observed workloads for downstream tools
+- **AND** the earlier results remain intact
