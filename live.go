@@ -26,7 +26,6 @@ type liveFailure struct {
 }
 
 func firstGoFailure(input io.Reader) *liveFailure {
-	const outputLimit = 16 * 1024
 	type testIdentity struct{ Package, Test string }
 	output := map[testIdentity]string{}
 	scanner := bufio.NewScanner(input)
@@ -42,11 +41,7 @@ func firstGoFailure(input io.Reader) *liveFailure {
 		}
 		switch event.Action {
 		case "output":
-			text := output[event.testIdentity] + event.Output
-			if len(text) > outputLimit {
-				text = "[earlier output omitted]\n" + strings.ToValidUTF8(text[len(text)-outputLimit:], "�")
-			}
-			output[event.testIdentity] = text
+			output[event.testIdentity] = appendGoOutput(output[event.testIdentity], event.Output)
 		case "pass", "skip":
 			delete(output, event.testIdentity)
 		case "fail":
@@ -54,6 +49,15 @@ func firstGoFailure(input io.Reader) *liveFailure {
 		}
 	}
 	return nil
+}
+
+func appendGoOutput(previous, output string) string {
+	const outputLimit = 16 * 1024
+	text := previous + output
+	if len(text) > outputLimit {
+		return "[earlier output omitted]\n" + strings.ToValidUTF8(text[len(text)-outputLimit:], "�")
+	}
+	return text
 }
 
 func (c cluster) followGoFailure(ctx context.Context, namespace string, job *batch.Job, container string) *liveFailure {

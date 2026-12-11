@@ -56,7 +56,7 @@ func checkEvidenceStorage(pod *core.PodSpec, worker *core.Container) error {
 	return nil
 }
 
-func addEvidenceStorage(pod *core.PodSpec, testIndex int) {
+func addEvidenceStorage(pod *core.PodSpec, testIndex int, image string) {
 	limit := resource.NewQuantity(archiveLimit, resource.BinarySI)
 	const volume = evidenceContainer
 	pod.Volumes = append(pod.Volumes, core.Volume{Name: volume, VolumeSource: core.VolumeSource{
@@ -72,7 +72,7 @@ func addEvidenceStorage(pod *core.PodSpec, testIndex int) {
 	test := &pod.Containers[testIndex]
 	test.VolumeMounts = append(test.VolumeMounts, core.VolumeMount{Name: volume, MountPath: evidenceDir})
 	pod.Containers = append(pod.Containers, core.Container{
-		Name: evidenceContainer, Image: evidenceImage,
+		Name: evidenceContainer, Image: image,
 		Command:      []string{"/bin/sh", "-ec", "until [ -f " + evidenceDone + " ]; do sleep 1; done"},
 		VolumeMounts: []core.VolumeMount{{Name: volume, MountPath: evidenceDir, ReadOnly: true}},
 	})
@@ -126,6 +126,7 @@ func (c cluster) collectEvidenceJob(ctx context.Context, namespace string, job *
 	terminated := containerTermination(pod, container)
 	if terminated != nil {
 		result.exitCode = &terminated.ExitCode
+		result.termination = terminated
 		if !test.caseJob && terminated.ExitCode != 0 {
 			result.err = errors.Join(result.err, fmt.Errorf("test container exited %d", terminated.ExitCode))
 		}
@@ -208,8 +209,15 @@ func (c cluster) execEvidence(ctx context.Context, namespace, pod string, stdout
 }
 
 func (c cluster) execContainer(ctx context.Context, namespace, pod, container string, stdout, stderr io.Writer, command ...string) error {
+	return c.streamContainer(ctx, namespace, pod, container, remotecommand.StreamOptions{Stdout: stdout, Stderr: stderr}, command...)
+}
+
+func (c cluster) streamContainer(ctx context.Context, namespace, pod, container string, streams remotecommand.StreamOptions, command ...string) error {
 	endpoint := c.core.RESTClient().Post().Namespace(namespace).Resource("pods").Name(pod).SubResource("exec").
-		VersionedParams(&core.PodExecOptions{Container: container, Command: command, Stdout: true, Stderr: true}, scheme.ParameterCodec).URL()
+		VersionedParams(&core.PodExecOptions{
+			Container: container, Command: command,
+			Stdin: streams.Stdin != nil, Stdout: streams.Stdout != nil, Stderr: streams.Stderr != nil,
+		}, scheme.ParameterCodec).URL()
 	websocket, err := remotecommand.NewWebSocketExecutor(c.rest, http.MethodGet, endpoint.String())
 	if err != nil {
 		return err
@@ -224,7 +232,7 @@ func (c cluster) execContainer(ctx context.Context, namespace, pod, container st
 	if err != nil {
 		return err
 	}
-	return executor.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: stdout, Stderr: stderr})
+	return executor.StreamWithContext(ctx, streams)
 }
 
 type archiveWriter struct {

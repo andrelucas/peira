@@ -105,6 +105,9 @@ func (test testConfig) jobTemplate(namespace string) core.PodTemplateSpec {
 		pod.AutomountServiceAccountToken = &automount
 	}
 	test.configureWorker(pod, namespace)
+	if test.once != nil {
+		test.configureOncePod(pod)
+	}
 	return *template
 }
 
@@ -138,6 +141,10 @@ func (test testConfig) configureWorker(pod *core.PodSpec, namespace string) {
 		return slices.ContainsFunc(managed, func(value core.EnvVar) bool { return variable.Name == value.Name })
 	})...)
 	if test.Evidence {
-		addEvidenceStorage(pod, index)
+		image := evidenceImage
+		if test.once != nil {
+			image = onceHelperImage
+		}
+		addEvidenceStorage(pod, index, image)
 	}
 }

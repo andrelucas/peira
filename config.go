@@ -49,6 +49,7 @@ type testConfig struct {
 	replay       *replayPlan
 	caseJob      bool
 	debug        *debugSession
+	once         *onceWorkload
 }
 
 func loadConfig(root string) (config, error) {

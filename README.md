@@ -28,6 +28,21 @@ By default, test containers write one report smaller than 4 KiB at `PEIRA_REPORT
 
 Set `events: test2json` on a workload that writes Go test events as JSON lines to container output. Peira prints the first named failure and its available assertion output while the Job is running. The workload also supplies its final JUnit or CTRF report. With `--fail-fast`, Peira stops admitting queued workloads after a failure, lists them as `not_run`, and lets admitted workloads finish and clean up.
 
+## One-off workloads
+
+Use `peira once` to run a command in its own namespace without a `.peira/config.yaml`. Supply an image the cluster can run and pass the command and arguments after `--`.
+
+```sh
+peira once --image busybox:1.37.0 -- echo hello
+peira once --image golang:1.25 --workspace . --events test2json -- go test -json -race -count=1 ./...
+```
+
+`--workspace` uploads a writable snapshot and uses it as the command's working directory. It includes uncommitted, untracked, and ignored files in the chosen directory. Peira excludes Git metadata and its results directories and limits the tar archive to 256 MiB. Without `--workspace`, the command uses the image's working directory. Workspace upload and event collection use a pinned Linux BusyBox helper and require permission to exec into Pods in the disposable namespace.
+
+A plain command produces one named result from the observed exit status. With `--events test2json`, Peira shows the first failing assertion live, then uses the complete captured Go stdout to record named tests and subtests. Build failures and incomplete streams fail the run. The saved evidence archive contains `events.jsonl` and `stderr.log`.
+
+The command prints the paths to its CTRF report, worker log, and any evidence archive. `--name` overrides the name derived from the executable. `--timeout` bounds cluster setup and execution and defaults to 10 minutes. The kubeconfig options and `--output` work as they do for `peira run`.
+
 ## Live Allure report
 
 Install Allure Report 3 so `allure` is on your `PATH`. This workflow was tested with Allure 3.34.1.

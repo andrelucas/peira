@@ -37,11 +37,14 @@ func main() {
 }
 
 func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "once" {
+		return runOnceCLI(ctx, args[1:], root, stdout, stderr)
+	}
 	if len(args) >= 2 && args[0] == "debug" && args[1] == "attach" {
 		return runAttachCLI(ctx, args[2:], stdout, stderr)
 	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Fprintln(stdout, "Usage: peira run [options] or peira debug --workload NAME [options] from the source-tree root")
+		fmt.Fprintln(stdout, "Usage: peira run [options], peira once --image IMAGE -- COMMAND [ARG...], or peira debug --workload NAME [options]")
 		return nil
 	}
 	if len(args) == 0 || (args[0] != "run" && args[0] != "debug") {
@@ -242,21 +245,26 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 
 type workloadResult struct {
 	jobIdentity
-	Name           string          `json:"name"`
-	Namespace      string          `json:"namespace,omitempty"`
-	Format         string          `json:"format"`
-	Status         string          `json:"status"`
-	Reason         string          `json:"reason,omitempty"`
-	ExitCode       *int32          `json:"exitCode,omitempty"`
-	Admitted       int64           `json:"admitted,omitempty"`
-	Finished       int64           `json:"finished,omitempty"`
-	FirstFailure   *liveFailure    `json:"firstFailure,omitempty"`
-	Selection      *testSelection  `json:"selection,omitempty"`
-	ArtifactDir    string          `json:"artifactDir,omitempty"`
-	Fixture        string          `json:"fixture,omitempty"`
-	FixtureSHA256  string          `json:"fixtureSha256,omitempty"`
-	TemplateSHA256 string          `json:"templateSha256,omitempty"`
-	Jobs           []caseJobResult `json:"jobs,omitempty"`
+	Name            string          `json:"name"`
+	Namespace       string          `json:"namespace,omitempty"`
+	Format          string          `json:"format"`
+	Status          string          `json:"status"`
+	Reason          string          `json:"reason,omitempty"`
+	ExitCode        *int32          `json:"exitCode,omitempty"`
+	Admitted        int64           `json:"admitted,omitempty"`
+	Finished        int64           `json:"finished,omitempty"`
+	FirstFailure    *liveFailure    `json:"firstFailure,omitempty"`
+	Selection       *testSelection  `json:"selection,omitempty"`
+	ArtifactDir     string          `json:"artifactDir,omitempty"`
+	Fixture         string          `json:"fixture,omitempty"`
+	FixtureSHA256   string          `json:"fixtureSha256,omitempty"`
+	TemplateSHA256  string          `json:"templateSha256,omitempty"`
+	Jobs            []caseJobResult `json:"jobs,omitempty"`
+	Image           string          `json:"image,omitempty"`
+	Command         []string        `json:"command,omitempty"`
+	WorkspaceSHA256 string          `json:"workspaceSha256,omitempty"`
+	Log             string          `json:"log,omitempty"`
+	Evidence        string          `json:"evidence,omitempty"`
 }
 
 type completion struct {
@@ -292,6 +300,16 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 		workloads[i] = workloadResult{
 			Name: test.Name, Format: test.Report, Selection: test.selection,
 			Fixture: test.fixtureName(), FixtureSHA256: test.fixtureHash, TemplateSHA256: test.templateHash,
+		}
+		if test.once != nil {
+			workloads[i].Image, workloads[i].Command = test.Image, test.Command
+			workloads[i].Format = "exit-code"
+			if test.Events != "" {
+				workloads[i].Format = test.Events
+			}
+			if test.once.workspace != nil {
+				workloads[i].WorkspaceSHA256 = test.once.workspace.digest
+			}
 		}
 		if test.replay != nil {
 			report.Results.Extra["replayOf"] = test.replay.runID
@@ -367,6 +385,10 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 		workload := &workloads[event.index]
 		workload.jobIdentity = result.identity
 		workload.Jobs = result.jobs
+		if test.once != nil && workload.ArtifactDir != "" {
+			workload.Log = savedArtifact(dir, workload.ArtifactDir, "test.log")
+			workload.Evidence = savedArtifact(dir, workload.ArtifactDir, "evidence.tar")
+		}
 		if result.fixtureHash != "" {
 			workload.FixtureSHA256 = result.fixtureHash
 		}

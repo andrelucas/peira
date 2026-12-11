@@ -175,6 +175,7 @@ type jobResult struct {
 	err          error
 	blocked      bool
 	exitCode     *int32
+	termination  *core.ContainerStateTerminated
 	firstFailure *liveFailure
 	jobs         []caseJobResult
 	fixture      string
@@ -182,7 +183,7 @@ type jobResult struct {
 }
 
 func (c cluster) runTest(ctx context.Context, cfg config, namespace string, test testConfig, dir string, onFailure func(*liveFailure)) (result jobResult) {
-	if test.Evidence {
+	if test.Evidence || test.once != nil {
 		defer func() {
 			if result.err != nil || result.firstFailure != nil || summarize(result.cases).Failed > 0 {
 				diagnosticCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -199,6 +200,16 @@ func (c cluster) runTest(ctx context.Context, cfg config, namespace string, test
 	job, err := c.startJob(ctx, namespace, "test", test, cfg.Timeout)
 	if err != nil {
 		return jobResult{err: fmt.Errorf("submit Job: %w", err), blocked: true}
+	}
+	if test.once != nil && test.once.workspace != nil {
+		if pod, err := c.uploadOnceWorkspace(ctx, namespace, job, test.once.workspace); err != nil {
+			result := jobResult{err: fmt.Errorf("stage workspace: %w", err), blocked: true}
+			result.identity.Job, result.identity.JobUID = job.Name, job.UID
+			if pod != nil {
+				result.observePod(pod, test.testContainer())
+			}
+			return result
+		}
 	}
 	return c.observeJob(ctx, namespace, job, test, dir, onFailure)
 }
@@ -223,6 +234,9 @@ func (c cluster) observeJob(ctx context.Context, namespace string, job *batch.Jo
 	collect := c.collectJob
 	if test.Evidence {
 		collect = c.collectEvidenceJob
+	}
+	if test.once != nil {
+		collect = c.collectOnceJob
 	}
 	defer func() {
 		result.identity.Job, result.identity.JobUID = job.Name, job.UID
@@ -317,6 +331,7 @@ func (c cluster) collectJob(ctx context.Context, namespace string, job *batch.Jo
 		return result
 	}
 	result.exitCode = &terminated.ExitCode
+	result.termination = terminated
 	if !test.caseJob && terminated.ExitCode != 0 && jobFailure(condition) == nil {
 		result.err = errors.Join(result.err, fmt.Errorf("test container exited %s", strconv.Itoa(int(terminated.ExitCode))))
 	}
