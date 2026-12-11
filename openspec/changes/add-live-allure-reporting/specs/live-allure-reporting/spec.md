@@ -65,3 +65,8 @@ Peira SHALL configure Allure's history file in the parent results directory. The
 
 - **WHEN** Allure fails during final rendering
 - **THEN** earlier history entries remain available for the next run
+
+#### Scenario: Display dates for test history
+
+- **WHEN** a final report includes previous test outcomes
+- **THEN** Allure dates new entries using the result collection time and older undated entries using the saved run timestamp

@@ -16,3 +16,4 @@
 
 - [x] 3.1 Wire Allure's shared history into the live viewer and final report.
 - [x] 3.2 Verify comparison across builds and selections, plus concurrent updates and failed rendering.
+- [x] 3.3 Date test history entries and verify the final HTML displays dates for new and existing history.

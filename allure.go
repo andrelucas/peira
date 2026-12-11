@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -142,7 +143,7 @@ func (a *allureLive) generate(ctx context.Context) error {
 	return nil
 }
 
-func copyAllureHistory(dst io.Writer, path string) (int64, error) {
+func copyAllureHistory(dst *os.File, path string) (int64, error) {
 	src, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -151,10 +152,53 @@ func copyAllureHistory(dst io.Writer, path string) (int64, error) {
 		return 0, err
 	}
 	defer src.Close()
-	return io.Copy(dst, src)
+	decoder, encoder := json.NewDecoder(src), json.NewEncoder(dst)
+	for {
+		var run map[string]json.RawMessage
+		if err := decoder.Decode(&run); errors.Is(err, io.EOF) {
+			return dst.Seek(0, io.SeekCurrent)
+		} else if err != nil {
+			return 0, err
+		}
+		if timestamp, tests := run["timestamp"], run["testResults"]; timestamp != nil && tests != nil {
+			if err := dateAllureHistory(run, timestamp, tests); err != nil {
+				return 0, err
+			}
+		}
+		if err := encoder.Encode(run); err != nil {
+			return 0, err
+		}
+	}
+}
+
+func dateAllureHistory(run map[string]json.RawMessage, timestamp, results json.RawMessage) error {
+	var date int64
+	if err := json.Unmarshal(timestamp, &date); err != nil || date <= 0 {
+		return err
+	}
+	var tests map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(results, &tests); err != nil {
+		return err
+	}
+	changed := false
+	for _, test := range tests {
+		if test != nil && (test["stop"] == nil || string(test["stop"]) == "null") {
+			test["stop"] = timestamp
+			changed = true
+		}
+	}
+	if changed {
+		updated, err := json.Marshal(tests)
+		if err != nil {
+			return err
+		}
+		run["testResults"] = updated
+	}
+	return nil
 }
 
 func (a *allureLive) publish(cases []testCase, message string) {
+	collected := time.Now().UnixMilli()
 	for _, test := range cases {
 		labels := make([]map[string]string, 0, 3)
 		for i, label := range []string{"parentSuite", "suite", "subSuite"} {
@@ -173,13 +217,16 @@ func (a *allureLive) publish(cases []testCase, message string) {
 		id := rand.Text()
 		result := map[string]any{
 			"uuid": id, "testCaseId": test.TestID, "fullName": strings.Join(test.Suite, " / ") + " / " + test.Name,
-			"name": test.Name, "status": status, "stage": "finished", "labels": labels,
+			"name": test.Name, "status": status, "stage": "finished", "labels": labels, "stop": collected,
 		}
 		if test.Message != "" || test.Trace != "" {
 			result["statusDetails"] = map[string]string{"message": test.Message, "trace": test.Trace}
 		}
 		if test.Duration != nil {
 			result["parameters"] = []map[string]any{{"name": "Duration (ms)", "value": strconv.FormatInt(*test.Duration, 10), "excluded": true}}
+			if *test.Duration >= 0 && *test.Duration <= collected {
+				result["start"] = collected - *test.Duration
+			}
 		}
 		a.writeResult(id+"-result.json", result)
 	}

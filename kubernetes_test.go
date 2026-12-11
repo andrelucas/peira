@@ -320,6 +320,17 @@ func testGatedFixtureAdmission(t *testing.T, live, failFast bool) {
 		if err != nil || len(files) != 1 {
 			t.Fatalf("expected one live Allure result with another Job gated, got %v, %v", files, err)
 		}
+		data, err := os.ReadFile(files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result struct {
+			Start int64 `json:"start"`
+			Stop  int64 `json:"stop"`
+		}
+		if err := json.Unmarshal(data, &result); err != nil || result.Start <= 0 || result.Stop < result.Start {
+			t.Fatalf("expected a dated live Allure result, got %+v, %v", result, err)
+		}
 		release(second.namespace)
 		fourth := next()
 		if fourth.test != "parallel/three" {
