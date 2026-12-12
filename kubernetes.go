@@ -152,7 +152,7 @@ func (c cluster) startJob(ctx context.Context, namespace, name string, test test
 		deadline = min(deadline, max(1, int64(math.Ceil(time.Until(until).Seconds()))))
 	}
 	if test.Evidence {
-		deadline += int64(evidenceWindow.Seconds()) + 5
+		deadline += int64((evidenceWindow + jobCompletionWindow).Seconds()) + 5
 	}
 	job := &batch.Job{
 		ObjectMeta: meta.ObjectMeta{Name: name},

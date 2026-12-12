@@ -173,7 +173,7 @@ func (d *debugSession) apply(job *batch.Job, test testConfig) {
 	}
 	seconds := d.startup.Seconds() + d.duration.Seconds() + 5
 	if test.Evidence {
-		seconds += evidenceWindow.Seconds()
+		seconds += (evidenceWindow + jobCompletionWindow).Seconds()
 	}
 	deadline := int64(math.Ceil(seconds))
 	job.Spec.ActiveDeadlineSeconds = &deadline

@@ -53,7 +53,7 @@ The report includes the run ID, start and stop times, normalized test IDs and ou
 
 Set `evidence: true` on a workload to write its report to a file at `PEIRA_REPORT_PATH`. Put the raw event file and any selected diagnostics in `PEIRA_EVIDENCE_DIR`. Go test events can still go to container output for live feedback. A workload can tee them into the evidence directory to retain the full stream through log rotation.
 
-Peira retrieves `evidence.tar` through Kubernetes Pod exec and saves a separate copy of the report. The archive is limited to 128 MiB and the report to 32 MiB. File collection has a separate window after test execution times out. For unsuccessful runs, the result directory also contains available namespace Pod status, events, and logs. The cluster needs access to Peira's pinned BusyBox companion image, and the kubeconfig identity needs permission to exec into Pods and list namespace events.
+Peira retrieves `evidence.tar` through Kubernetes Pod exec and saves a separate copy of the report. The archive is limited to 128 MiB and the report to 32 MiB. Evidence collection has a 30-second window independent of test execution. When the worker exits within its execution window, Peira gives sidecar release and Job completion a fresh 30 seconds after collection. Errors identify the phase that failed. For unsuccessful runs, the result directory also contains available namespace Pod status, events, and logs. The cluster needs access to Peira's pinned BusyBox companion image, and the kubeconfig identity needs permission to exec into Pods and list namespace events.
 
 ## Pod YAML
 
