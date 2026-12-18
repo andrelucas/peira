@@ -7,7 +7,7 @@ Peira gives projects a common way to run tests on Kubernetes. Recording Peira’
 ## What Changes
 
 - Run project tests with one command using source-tree configuration and kubeconfig.
-- Deploy selected fixtures from Kubernetes YAML through kapp. Support groups, filters, priority, and bounded test concurrency.
+- Deploy selected fixtures from Kubernetes YAML through kapp. Support groups, filters, priority, bounded test concurrency, and workloads that run alone within an invocation.
 - Collect JUnit XML and CTRF results in one run report. Publish the verdict through the CLI and its exit status.
 - Exercise the contract with Peira’s own small HTTP fixture and both report formats.
 

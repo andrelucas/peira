@@ -29,6 +29,7 @@ type testConfig struct {
 	Groups    []string                `yaml:"groups"`
 	Labels    []string                `yaml:"labels"`
 	Priority  int                     `yaml:"priority"`
+	Exclusive bool                    `yaml:"exclusive"`
 	Fixture   string                  `yaml:"fixture"`
 	Image     string                  `yaml:"image"`
 	Command   []string                `yaml:"command"`

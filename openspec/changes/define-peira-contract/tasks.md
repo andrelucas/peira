@@ -9,6 +9,7 @@
 
 - [x] 2.1 Run kapp fixtures and Kubernetes Jobs through kubeconfig in an owned namespace. Verify fixture arguments, report collection, and cleanup through the public command.
 - [x] 2.2 Enforce priority and concurrency for ready workloads. Verify that four gated Jobs with a cap of two admit one more when one finishes and report failures with exit zero.
+- [x] 2.3 Support exclusive workloads in priority order. Verify draining through namespace cleanup, resumed concurrency, and stopped admission on fail-fast, cancellation, or cleanup failure.
 
 ## 3. Prototype acceptance
 

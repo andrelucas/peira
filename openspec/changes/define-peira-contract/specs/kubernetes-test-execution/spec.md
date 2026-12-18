@@ -67,6 +67,24 @@ Peira SHALL select tests by group and narrow the selection by name or label befo
 - **WHEN** the run starts and one of the first two admitted tests finishes and releases its namespace
 - **THEN** Peira admits the high-priority test in the first pair and admits one more test when the slot opens
 
+### Requirement: Exclusive workloads within a run
+
+Peira SHALL accept the optional workload setting `exclusive`, defaulting to false, for both ordinary workloads and driver cases. When an exclusive workload reaches the front of the priority queue, Peira SHALL wait for every active workload's verified cleanup and run the exclusive workload alone through setup, execution, evidence collection, and verified cleanup. Exclusivity SHALL apply within the current invocation.
+
+#### Scenario: Drain and resume concurrent workloads
+
+- **GIVEN** two regular workloads precede an exclusive workload and two more follow it in priority order
+- **WHEN** Peira runs the selection with a concurrency limit of two
+- **THEN** the first pair can run concurrently, the exclusive workload starts only after both namespaces are verified reclaimed, and the last pair can run concurrently after exclusive cleanup
+- **AND** Peira records the full selection and outcomes in one normal run report and marks the exclusive workload
+
+#### Scenario: Admission stops at the exclusive workload
+
+- **WHEN** cancellation, fail-fast, or a cleanup error stops admission while draining or while an exclusive workload is active
+- **THEN** Peira leaves the remaining workloads unstarted, reports their outcomes and any run errors, and attempts bounded cleanup of admitted workloads
+
+Run `go test -run TestExclusiveAdmission .` to exercise [gated admission and cleanup](../../../../../exclusive_test.go).
+
 ### Requirement: Consolidated report and reliable verdict
 
 Peira SHALL accept JUnit XML and CTRF reports, show outcomes as test workloads finish, and export a consolidated CTRF report for each invocation with the available run, workload, Job, Pod, image, timing, and selection information. A zero exit status SHALL mean the selected run is complete with zero failures, including fixture, collection, and cleanup failures.

@@ -221,6 +221,7 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 type workloadResult struct {
 	jobIdentity
 	Name            string          `json:"name"`
+	Exclusive       bool            `json:"exclusive,omitempty"`
 	Namespace       string          `json:"namespace,omitempty"`
 	Format          string          `json:"format"`
 	Status          string          `json:"status"`
@@ -283,7 +284,7 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 	workloads := make([]workloadResult, len(tests))
 	for i, test := range tests {
 		workloads[i] = workloadResult{
-			Name: test.Name, Format: test.Report, Selection: test.selection,
+			Name: test.Name, Exclusive: test.Exclusive, Format: test.Report, Selection: test.selection,
 			Fixture: test.fixtureName(), FixtureSHA256: test.fixtureHash, TemplateSHA256: test.templateHash,
 		}
 		if test.once != nil {
@@ -377,11 +378,16 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 	print("Running %d tests on %s, up to %d at a time\n", len(tests), c.context, cfg.Concurrency)
 	finished := make(chan completion, cfg.Concurrency)
 	next, active := 0, 0
+	exclusiveActive := false
 	for next < len(tests) || active > 0 {
-		for next < len(tests) && active < cfg.Concurrency && ctx.Err() == nil && !admissionClosed.Load() {
+		for next < len(tests) && active < cfg.Concurrency && !exclusiveActive && ctx.Err() == nil && !admissionClosed.Load() {
+			test := tests[next]
+			// Leave the exclusive workload at the head of the queue while fixtures drain.
+			if test.Exclusive && active > 0 {
+				break
+			}
 			index := next
 			next++
-			test := tests[index]
 			name := fmt.Sprintf("peira-%s-%d", runID, index+1)
 			artifactDir := fmt.Sprintf("test-%d", index+1)
 			testDir := filepath.Join(dir, artifactDir)
@@ -401,6 +407,7 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 			}
 			print("START    %s  %s\n", test.Name, namespace.Name)
 			active++
+			exclusiveActive = test.Exclusive
 			go func() {
 				onFailure := func(failure *liveFailure) {
 					if len(test.Driver) == 0 {
@@ -452,6 +459,8 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 		if event.cleanupErr != nil {
 			addError("cleanup "+event.namespace, event.cleanupErr)
 			cancel()
+		} else if tests[event.index].Exclusive {
+			exclusiveActive = false
 		}
 	}
 	for ; next < len(tests); next++ {

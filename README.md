@@ -17,6 +17,8 @@ go build -o peira .
 
 Peira reads [`.peira/config.yaml`](.peira/config.yaml). Workloads declare either an inline image and command or a `pod` file, and choose `junit` or `ctrf` as their report format. `--group` selects a group, `--filter` matches part of the test name, and `--label` matches one label. Without a group override, Peira uses `defaultGroup` if configured. The `concurrency` limit counts each test from namespace creation through verified namespace removal. Higher `priority` values are admitted first.
 
+Set `exclusive: true` on a workload or driver case to run it alone within this invocation. When it reaches the front of the priority queue, Peira waits for active workloads to finish and verifies their cleanup before starting it. Later workloads wait until the exclusive workload's namespace is reclaimed. A cleanup failure stops further admission. The selection and outcomes go into the same run report, where exclusive workloads are marked in `results.extra.workloads`. Cluster resource requests still govern Pod placement across invocations.
+
 Each disposable namespace has a unique name and a `peira.dev/test` label that appears in the **Labels** column of Headlamp's Namespaces list. The label value fits Kubernetes label rules, so `smoke/health` appears as `smoke-health`. The `peira.dev/test` annotation contains the exact configured workload or case name. Use `kubectl` to see those exact names.
 
 ```sh
