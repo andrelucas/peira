@@ -99,6 +99,7 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	var debugJSON bool
 	var debugAttach bool
 	var ui bool
+	var order string
 	debugging := args[0] == "debug"
 	help := runHelp
 	if debugging {
@@ -111,6 +112,14 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		flags.BoolVar(&debugAttach, "attach", false, "run normally with optional live debugger attachment")
 	} else {
 		flags.BoolVar(&ui, "ui", false, "watch workload progress and logs in the terminal")
+		flags.Func("order", "workload order: longest, shortest or declared (default longest, shortest with --fail-fast)", func(value string) error {
+			switch value {
+			case "longest", "shortest", "declared":
+				order = value
+				return nil
+			}
+			return errors.New("choose longest, shortest or declared")
+		})
 	}
 	if err := parseCLIFlags(flags, args[1:], stdout, help); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -134,11 +143,18 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	if err != nil {
 		return err
 	}
+	durations := filepath.Join(root, ".peira", "results", "durations.json")
+	if !debugging && *rootName == "" && *replay == "" {
+		cfg.observed = make(map[string]int64)
+	}
 	var tests []testConfig
 	if *workload == "" {
 		tests, err = selectTests(cfg, *group, *filter, *label)
 		if err != nil {
 			return err
+		}
+		if order != "declared" && len(tests) > 1 {
+			orderWorkloads(tests, order, *failFast, readDurations(durations))
 		}
 	} else {
 		index := slices.IndexFunc(cfg.Tests, func(test testConfig) bool { return test.Name == *workload })
@@ -251,6 +267,11 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	path := filepath.Join(run.dir, "report.json")
 	if err := run.writeReport(report); err != nil {
 		return fmt.Errorf("write combined CTRF report: %w", err)
+	}
+	if len(cfg.observed) > 0 {
+		if err := saveDurations(durations, cfg.observed); err != nil {
+			fmt.Fprintf(stderr, "warning: cannot save workload durations: %v\n", err)
+		}
 	}
 	if debugJSON {
 		absolutePath, err := filepath.Abs(path)
@@ -517,13 +538,19 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 			continue
 		}
 		active--
-		workloads[event.index].Finished = event.finished
+		workload := &workloads[event.index]
+		workload.Finished = event.finished
 		tests[event.index].progress.finished(event.cleanupErr)
 		if event.cleanupErr != nil {
 			addError("cleanup "+event.namespace, event.cleanupErr)
 			cancel()
-		} else if tests[event.index].Exclusive {
+			continue
+		}
+		if tests[event.index].Exclusive {
 			exclusiveActive = false
+		}
+		if cfg.observed != nil && ctx.Err() == nil && (workload.Status == "pass" || workload.Status == "fail") && event.completeSample() {
+			cfg.observed[workload.Name] = workload.Finished - workload.Admitted
 		}
 	}
 	for ; next < len(tests); next++ {

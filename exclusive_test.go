@@ -55,6 +55,7 @@ tests:
 			if err != nil {
 				t.Fatal(err)
 			}
+			cfg.observed = make(map[string]int64)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			jobStarts := make(chan string, len(tests))
@@ -240,6 +241,15 @@ tests:
 				var statuses, expectedAdmission []string
 				for i, workload := range workloads {
 					statuses = append(statuses, workload.Status)
+					if workload.Name == "solo" || workload.Name == "second" {
+						want := workload.Finished - workload.Admitted
+						if workload.Name == scenario.cleanupError || workload.Name == scenario.cancelAt {
+							want = 0
+						}
+						if got := cfg.observed[workload.Name]; got != want {
+							t.Errorf("duration of %s = %d ms, want %d", workload.Name, got, want)
+						}
+					}
 					if workload.Name != order[i] || workload.Exclusive != (workload.Name == "solo") {
 						t.Errorf("incorrect selection at position %d (want %s): %+v", i, order[i], workload)
 					}

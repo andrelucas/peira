@@ -17,6 +17,7 @@ import (
 
 type config struct {
 	root         string
+	observed     map[string]int64  // Complete slot durations in milliseconds, when learning.
 	DefaultGroup string            `yaml:"defaultGroup"`
 	Concurrency  int               `yaml:"concurrency"`
 	Timeout      time.Duration     `yaml:"timeout"`

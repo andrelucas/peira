@@ -32,6 +32,21 @@ By default, test containers write one report smaller than 4 KiB at `PEIRA_REPORT
 
 Set `events: test2json` on a workload that writes Go test events as JSON lines to container output. Peira prints the first named failure and its available assertion output while the Job is running. The workload also supplies its final JUnit or CTRF report. With `--fail-fast`, Peira stops admitting queued workloads after a failure, lists them as `not_run`, and lets admitted workloads finish and clean up.
 
+## Workload order
+
+`peira run` starts longer workloads first by default. With `--fail-fast` it starts shorter workloads first. Use `--order longest`, `--order shortest` or `--order declared` to choose independently of failure policy.
+
+```sh
+peira run --group parallel --fail-fast --order longest
+peira run --group parallel --order shortest
+```
+
+Higher priorities still go first. Within each priority, Peira leaves exclusive workloads in place and sorts the workloads between them. Duration ordering puts new workloads first and keeps ties in declaration order. Without history, both modes behave like `--order declared`. The terminal view shows the same queue.
+
+Peira estimates each workload's duration from the median of its last five complete runs in this checkout. Timing starts at admission and ends after verified namespace removal. A completed assertion failure counts. Interrupted, incomplete, skipped and unstarted workloads don't count. Neither do `once`, `debug`, `--root` or `--replay`.
+
+Peira saves the samples by workload name in `.peira/results/durations.json`, even with `--order declared` or a custom report directory. A fresh checkout starts with no samples. `peira clean` preserves the file. Remove it to reset the estimates.
+
 ## Terminal view
 
 Use `peira run --ui --group smoke` in a terminal. Selection works as usual, including `--filter`, `--workload` and `--root`. Omit `--ui` for plain progress, including in CI.
