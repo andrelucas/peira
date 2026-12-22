@@ -101,7 +101,7 @@ The terminal view SHALL show progress and the final verdict of the configured ru
 
 ### Requirement: Keep reports and expire temporary run files
 
-In the project's default results directory, Peira SHALL keep each run's `report.json`. When a new run starts, with or without the terminal view, Peira SHALL remove the other temporary files it collected for completed runs. Peira SHALL leave active runs intact and SHALL NOT automatically archive runs.
+In the project's default results directory, Peira SHALL keep each run's `report.json`. When a fresh run starts, with or without the terminal view, Peira SHALL remove the other temporary files it collected for completed runs. A resumed run SHALL defer this cleanup to retain available evidence. Peira SHALL leave active runs intact and SHALL NOT automatically archive runs.
 
 #### Scenario: Inspect evidence before starting another run
 
@@ -119,7 +119,7 @@ In the project's default results directory, Peira SHALL keep each run's `report.
 
 ### Requirement: Clean temporary files on demand
 
-`peira clean` SHALL remove exactly the files that starting a new run would remove, without starting a run or contacting Kubernetes.
+`peira clean` SHALL remove exactly the files that starting a fresh run would remove, without starting a run or contacting Kubernetes.
 
 #### Scenario: Free disk space after inspecting a run
 

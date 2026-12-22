@@ -226,6 +226,20 @@ func (test *testConfig) loadReplay(path, requested string) error {
 		prior.Fixture != test.Fixture || prior.FixtureSHA256 != test.fixtureHash {
 		return errors.New("current test binary, workload template, or fixture differs from the recorded inputs")
 	}
+	if requested == "" {
+		seen := make(map[string]bool, len(prior.Selection.Roots))
+		for _, name := range prior.Selection.Roots {
+			if seen[name] || !slices.Contains(test.selection.Roots, name) {
+				return fmt.Errorf("recorded root %q is duplicated or absent from the current inventory", name)
+			}
+			seen[name] = true
+		}
+		test.selection.Roots = prior.Selection.Roots
+	}
+	return test.planWorkerImage(prior, report.RunID)
+}
+
+func (test *testConfig) planWorkerImage(prior workloadResult, replayID string) error {
 	digest := imageDigest(prior.ImageID)
 	if digest == "" || prior.ImageDigest != digest || prior.JobUID == "" || prior.PodUID == "" {
 		return errors.New("recorded workload has no verifiable worker image observation")
@@ -238,19 +252,9 @@ func (test *testConfig) loadReplay(path, requested string) error {
 			repository = repository[:tag]
 		}
 		image = repository + "@" + digest
-	} else if !strings.Contains(image, "@") || imageDigest(image) == "" {
+	} else if replayID != "" && (!strings.Contains(image, "@") || imageDigest(image) == "") {
 		return errors.New("recorded image ID has no repository digest. Configure the worker image by digest to enable replay")
 	}
-	if requested == "" {
-		seen := make(map[string]bool, len(prior.Selection.Roots))
-		for _, name := range prior.Selection.Roots {
-			if seen[name] || !slices.Contains(test.selection.Roots, name) {
-				return fmt.Errorf("recorded root %q is duplicated or absent from the current inventory", name)
-			}
-			seen[name] = true
-		}
-		test.selection.Roots = prior.Selection.Roots
-	}
-	test.replay = &replayPlan{runID: report.RunID, image: image, digest: digest}
+	test.replay = &replayPlan{runID: replayID, image: image, digest: digest}
 	return nil
 }

@@ -65,6 +65,24 @@ Enter toggles log zoom and focuses Logs. Use ←/→ to switch between worker Jo
 
 The viewer keeps up to 128 KiB of recent text per source in memory. Live Pod logs are best effort. The normal collection of worker logs and evidence runs independently. Ctrl+C cancels the run and lets Peira clean up. On completion Peira restores the terminal and prints the verdict and report path.
 
+## Resume an interrupted run
+
+Ctrl+C in either view stops admission, lets Peira clean up and writes the report. The command exits 130 and sets `results.extra.cancelled` to `true`. A normal test failure or timeout exits 1.
+
+Run the following from the project root with the report path printed by the interrupted run.
+
+```sh
+peira run --resume .peira/results/run-123/report.json
+```
+
+The report supplies the selection. Use the same Kubernetes context and project inputs. You can add `--ui`, `--order`, `--fail-fast` or `--output`. Peira checks the selected workloads, templates, declared images, fixture inputs and any selected roots and binary digests before admission. For drivers it checks the commands and regular files supplied as arguments. Keep external driver inputs stable and pin images by digest when tags can move.
+
+Only unfinished workloads enter the queue. An interrupted workload, including a multi-Job case, starts again in a fresh namespace. Completed results count once. An earlier failure keeps the final verdict red even if all new work passes. This includes a named live failure observed before a worker could write its final report. `--fail-fast` stops admission on new failures.
+
+Each attempt writes a new combined report. `results.extra.resumedFrom` names the preceding run. A retained workload's `originRunId`, namespace, Job and Pod identities identify the attempt that produced it. If interrupted again, resume from the latest report.
+
+Resume before starting a fresh run or using `peira clean` to keep the raw evidence. Peira carries available files into the new result directory. A report alone cannot restore expired files.
+
 ## One-off workloads
 
 Use `peira once` to run a command in its own namespace without a `.peira/config.yaml`. Supply an image the cluster can run and pass the command and arguments after `--`.
@@ -84,7 +102,7 @@ The command prints the paths to its CTRF report, worker log, and any evidence ar
 
 Peira prints the path to a CTRF `report.json` for each invocation. Give that file to a results consumer, or keep the whole run directory alongside it for raw reports, worker logs, and available evidence.
 
-In the default `.peira/results/` directory, `peira run`, `peira once` and `peira debug` keep each combined `report.json`. The next default run removes temporary files from completed runs, including raw reports, logs and `evidence.tar`. Use `peira clean` to do the same locally without starting a run. Active runs and older runs without a cleanup list are left alone.
+In the default `.peira/results/` directory, `peira run`, `peira once` and `peira debug` keep each combined `report.json`. The next fresh default run removes temporary files from completed runs, including raw reports, logs and `evidence.tar`. Resuming defers that cleanup. Use `peira clean` to do the same locally without starting a run. Active runs and older runs without a cleanup list are left alone.
 
 To keep a complete run, pass `--output PATH` or copy the run directory before cleanup. Artifact paths in older reports may refer to files that have expired.
 

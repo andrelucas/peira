@@ -252,7 +252,7 @@ func (c cluster) observeJob(ctx context.Context, namespace string, job *batch.Jo
 			}
 		}
 		if test.replay != nil && result.identity.ImageDigest != test.replay.digest {
-			result.err = errors.Join(result.err, fmt.Errorf("replay worker image digest is %q, want %q", result.identity.ImageDigest, test.replay.digest))
+			result.err = errors.Join(result.err, fmt.Errorf("worker image digest is %q, want %q", result.identity.ImageDigest, test.replay.digest))
 		}
 	}()
 	if debug := test.debug; debug != nil {

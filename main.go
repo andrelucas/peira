@@ -22,12 +22,17 @@ import (
 	"time"
 )
 
+var errRunCancelled = errors.New("Peira run cancelled")
+
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := runCLI(ctx, os.Args[1:], ".", os.Stdout, os.Stderr)
 	cancel()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		if errors.Is(err, errRunCancelled) {
+			os.Exit(130)
+		}
 		os.Exit(1)
 	}
 }
@@ -100,6 +105,7 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	var debugAttach bool
 	var ui bool
 	var order string
+	var resume string
 	debugging := args[0] == "debug"
 	help := runHelp
 	if debugging {
@@ -112,6 +118,13 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		flags.BoolVar(&debugAttach, "attach", false, "run normally with optional live debugger attachment")
 	} else {
 		flags.BoolVar(&ui, "ui", false, "watch workload progress and logs in the terminal")
+		flags.Func("resume", "finish an interrupted selection from a Peira `report.json`", func(path string) error {
+			if path == "" {
+				return errors.New("provide the path to report.json")
+			}
+			resume = path
+			return nil
+		})
 		flags.Func("order", "workload order: longest, shortest or declared (default longest, shortest with --fail-fast)", func(value string) error {
 			switch value {
 			case "longest", "shortest", "declared":
@@ -133,6 +146,9 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	if debugging && (*workload == "" || localPort < 0 || localPort > 65535 || debugTimeout <= 0) {
 		return errors.New("debug requires --workload, a valid local port, and a positive session timeout")
 	}
+	if resume != "" && (*workload != "" || *rootName != "" || *replay != "" || *group != "" || *filter != "" || *label != "") {
+		return errors.New("--resume supplies the selection and cannot be combined with --group, --filter, --label, --workload, --root or --replay")
+	}
 	if (*rootName != "" || *replay != "") && *workload == "" {
 		return errors.New("--root and --replay require --workload")
 	}
@@ -144,17 +160,22 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		return err
 	}
 	durations := filepath.Join(root, ".peira", "results", "durations.json")
-	if !debugging && *rootName == "" && *replay == "" {
-		cfg.observed = make(map[string]int64)
-	}
+	var prior *resumePlan
 	var tests []testConfig
-	if *workload == "" {
-		tests, err = selectTests(cfg, *group, *filter, *label)
+	if resume != "" {
+		prior, err = readResume(resume)
+		if err != nil {
+			return fmt.Errorf("resume from %q: %w", resume, err)
+		}
+		tests, err = prior.selection(cfg)
 		if err != nil {
 			return err
 		}
-		if order != "declared" && len(tests) > 1 {
-			orderWorkloads(tests, order, *failFast, readDurations(durations))
+		*rootName = prior.Results.Extra.Root
+	} else if *workload == "" {
+		tests, err = selectTests(cfg, *group, *filter, *label)
+		if err != nil {
+			return err
 		}
 	} else {
 		index := slices.IndexFunc(cfg.Tests, func(test testConfig) bool { return test.Name == *workload })
@@ -162,6 +183,9 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 			return fmt.Errorf("no workload named %q", *workload)
 		}
 		tests = []testConfig{cfg.Tests[index]}
+	}
+	if !debugging && *rootName == "" && *replay == "" {
+		cfg.observed = make(map[string]int64)
 	}
 	var debug *debugSession
 	if debugging {
@@ -177,7 +201,6 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		}
 	}
 	fixtures := map[string]string{}
-	needsKapp := false
 	for i := range tests {
 		test := &tests[i]
 		if test.Pod != "" {
@@ -190,9 +213,11 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		}
 		if len(test.Driver) == 0 {
 			test.templateHash, err = test.templateFingerprint()
-			if err != nil {
-				return fmt.Errorf("fingerprint test %q template: %w", test.Name, err)
-			}
+		} else {
+			test.templateHash, err = test.driverFingerprint(root)
+		}
+		if err != nil {
+			return fmt.Errorf("fingerprint test %q template: %w", test.Name, err)
 		}
 		if test.Fixture != "" {
 			digest, ok := fixtures[test.Fixture]
@@ -205,14 +230,22 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 			}
 			test.fixtureHash = digest
 		}
-		needsKapp = needsKapp || test.fixtureName() != ""
 		if *replay != "" {
 			if err := test.loadReplay(*replay, *rootName); err != nil {
 				return fmt.Errorf("replay from %q: %w", *replay, err)
 			}
 		}
 	}
-	if needsKapp {
+	if prior != nil {
+		tests, err = prior.pending(tests)
+		if err != nil {
+			return err
+		}
+	}
+	if order != "declared" && len(tests) > 1 {
+		orderWorkloads(tests, order, *failFast, readDurations(durations))
+	}
+	if slices.ContainsFunc(tests, func(t testConfig) bool { return t.fixtureName() != "" }) {
 		if _, err := exec.LookPath("kapp"); err != nil {
 			return fmt.Errorf("selected fixtures require kapp: %w", err)
 		}
@@ -222,7 +255,18 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		return fmt.Errorf("load Kubernetes context: %w", err)
 	}
 	var view *runView
-	if ui {
+	if prior != nil {
+		if api.context != prior.Results.Extra.KubeContext {
+			return fmt.Errorf("resume requires the recorded Kubernetes context %q", prior.Results.Extra.KubeContext)
+		}
+		fmt.Fprintf(stdout, "Resuming %s · %d retained, %d to run\n", prior.RunID, len(prior.kept), len(tests))
+		for _, w := range prior.kept {
+			if w.Status != "pass" && w.Status != "skip" {
+				fmt.Fprintf(stdout, "Retained %s  %s (from %s)\n", strings.ToUpper(w.Status), w.Name, w.OriginRunID)
+			}
+		}
+	}
+	if ui && len(tests) > 0 {
 		view, err = openView(stdout, api, tests)
 		if err != nil {
 			return err
@@ -232,6 +276,12 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	run, err := startRun(*output, flags)
 	if err != nil {
 		return err
+	}
+	if prior != nil {
+		if err := prior.carryEvidence(run.dir, len(tests)); err != nil {
+			os.RemoveAll(run.dir)
+			return err
+		}
 	}
 	if debug != nil {
 		ctx = debug.start(ctx)
@@ -247,6 +297,12 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		progress = io.Discard
 	}
 	report := api.run(ctx, cfg, tests, run.dir, progress, *failFast)
+	if *rootName != "" {
+		report.Results.Extra["root"] = *rootName
+	}
+	if prior != nil {
+		prior.merge(&report)
+	}
 	if view != nil {
 		view.close()
 		view.summary(stdout, report)
@@ -256,6 +312,9 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	verdict := "passed"
 	if failures {
 		verdict = "failed"
+	}
+	if report.Results.Extra["cancelled"] == true {
+		verdict = "cancelled"
 	}
 	if debug != nil {
 		cause := context.Cause(ctx)
@@ -286,6 +345,9 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	}
 	fmt.Fprintf(stdout, "Run %s · %d passed, %d failed, %d skipped, %d run errors\nReport: %s\n",
 		verdict, summary.Passed, summary.Failed, summary.Skipped, len(report.Results.Errors), path)
+	if verdict == "cancelled" {
+		return errRunCancelled
+	}
 	if failures {
 		return errors.New("Peira run failed")
 	}
@@ -294,6 +356,7 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 
 type workloadResult struct {
 	jobIdentity
+	OriginRunID     string          `json:"originRunId,omitempty"`
 	Name            string          `json:"name"`
 	Exclusive       bool            `json:"exclusive,omitempty"`
 	Namespace       string          `json:"namespace,omitempty"`
@@ -371,7 +434,7 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 				workloads[i].WorkspaceSHA256 = test.once.workspace.digest
 			}
 		}
-		if test.replay != nil {
+		if test.replay != nil && test.replay.runID != "" {
 			report.Results.Extra["replayOf"] = test.replay.runID
 		}
 	}
@@ -442,6 +505,9 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 			workload.FixtureSHA256 = result.fixtureHash
 		}
 		workload.Namespace, workload.Status, workload.ExitCode = event.namespace, strings.ToLower(status), result.exitCode
+		if parent.Err() == context.Canceled && result.err != nil && status != "FAIL" {
+			workload.Reason = "cancelled"
+		}
 		workload.Admitted, workload.Collected, workload.FirstFailure = event.admitted, event.collected, result.firstFailure
 		test.progress.result(status, result.err, event.collected != 0)
 		if result.err != nil {
@@ -571,6 +637,11 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 				addError("debug", fmt.Errorf("case did not start the selected Job %q", debug.job))
 			}
 		}
+	}
+	if debug == nil && (len(tests) == 0 || tests[0].once == nil) {
+		// The scheduler can cancel its own context after an execution error.
+		// Only cancellation of its parent came from the caller.
+		report.Results.Extra["cancelled"] = parent.Err() == context.Canceled
 	}
 	report.Results.Extra["workloads"] = workloads
 	report.Results.Summary = summarize(report.Results.Tests)

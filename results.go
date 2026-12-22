@@ -20,12 +20,18 @@ type runOutput struct {
 
 func startRun(output string, flags *flag.FlagSet) (runOutput, error) {
 	temporary := true
+	resuming := false
 	flags.Visit(func(f *flag.Flag) {
 		if f.Name == "output" {
 			temporary = false
 		}
+		if f.Name == "resume" {
+			resuming = true
+		}
 	})
-	if temporary {
+	// Resume needs the previous attempt's files. Both attempts remain
+	// eligible for normal cleanup on the next fresh run.
+	if temporary && !resuming {
 		if err := cleanResults(output); err != nil {
 			return runOutput{}, err
 		}
