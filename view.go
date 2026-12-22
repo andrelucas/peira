@@ -101,16 +101,15 @@ func elapsed(start, stop, now time.Time) string {
 }
 
 type runView struct {
-	screen              tcell.Screen
-	cluster             string
-	started             time.Time
-	rows                []*workProgress
-	selected, top       int
-	expanded, canceling bool
-	source              int
-	lines               []string
-	scroll, page        int
-	stop, done          chan struct{}
+	screen                        tcell.Screen
+	cluster                       string
+	started                       time.Time
+	rows                          []*workProgress
+	selected, top, listPage       int
+	logFocus, expanded, canceling bool
+	source, logTop, logPage       int
+	lines                         []string
+	stop, done                    chan struct{}
 }
 
 func openView(output io.Writer, api cluster, tests []testConfig) (*runView, error) {
@@ -140,7 +139,7 @@ func initView(screen tcell.Screen, cluster string, tests []testConfig) (*runView
 	if err := screen.Init(); err != nil {
 		return nil, fmt.Errorf("initialize terminal: %w", err)
 	}
-	v := &runView{screen: screen, cluster: cluster, started: time.Now(), source: -1}
+	v := &runView{screen: screen, cluster: cluster, started: time.Now(), source: -1, logTop: -1}
 	for i := range tests {
 		p := &workProgress{state: workState{name: tests[i].Name, phase: "queued"}}
 		tests[i].progress = p
@@ -196,46 +195,88 @@ func (v *runView) close() {
 }
 
 func (v *runView) key(key tcell.Key) {
-	row := v.rows[v.selected].snapshot()
 	switch key {
-	case tcell.KeyTab, tcell.KeyDown:
-		v.selected = (v.selected + 1) % len(v.rows)
-	case tcell.KeyBacktab, tcell.KeyUp:
-		v.selected = (v.selected + len(v.rows) - 1) % len(v.rows)
+	case tcell.KeyTab, tcell.KeyBacktab:
+		v.logFocus, v.expanded = !v.logFocus, false
+	case tcell.KeyEnter:
+		v.logFocus, v.expanded = true, !v.expanded
+	case tcell.KeyEscape:
+		v.logFocus, v.expanded = false, false
+		v.source, v.logTop = -1, -1
 	case tcell.KeyRight, tcell.KeyLeft:
+		row := v.rows[v.selected].snapshot()
 		if n := len(row.logs); n > 0 {
 			step := 1
 			if key == tcell.KeyLeft {
 				step = -1
 			}
 			v.source = (v.logIndex(row) + n + step) % n
-			v.scroll = 0
+			v.logTop = -1
 		}
-		return
-	case tcell.KeyPgUp, tcell.KeyHome:
-		if v.scroll == 0 && len(row.logs) > 0 {
-			v.source = v.logIndex(row)
+	default:
+		if v.logFocus {
+			v.scrollLog(key)
+		} else {
+			v.moveSelection(key)
 		}
-		v.scroll = min(max(0, len(v.lines)-v.page), v.scroll+max(1, v.page-1))
-		if key == tcell.KeyHome {
-			v.scroll = max(0, len(v.lines)-v.page)
-		}
-		return
+	}
+}
+
+func (v *runView) moveSelection(key tcell.Key) {
+	old, n := v.selected, len(v.rows)
+	switch key {
+	case tcell.KeyDown:
+		v.selected = (old + 1) % n
+	case tcell.KeyUp:
+		v.selected = (old + n - 1) % n
+	case tcell.KeyPgUp:
+		v.selected = max(0, old-v.listPage)
+		v.top = max(0, v.top-v.listPage)
 	case tcell.KeyPgDn:
-		v.scroll = max(0, v.scroll-max(1, v.page-1))
-		return
+		v.selected = min(n-1, old+v.listPage)
+		v.top += v.listPage
+	case tcell.KeyHome:
+		v.selected = 0
 	case tcell.KeyEnd:
-		v.scroll = 0
-		return
-	case tcell.KeyEnter:
-		v.expanded = !v.expanded
-		return
-	case tcell.KeyEscape:
-		v.expanded = false
+		v.selected = n - 1
+	}
+	if old != v.selected {
+		v.source, v.logTop = -1, -1
+	}
+}
+
+// A negative logTop follows the live tail. Scrolling back pins the source
+// and the displayed lines until the reader reaches the bottom again.
+func (v *runView) scrollLog(key tcell.Key) {
+	last := max(0, len(v.lines)-v.logPage)
+	top := min(v.logTop, last)
+	if top < 0 {
+		top = last
+	}
+	switch key {
+	case tcell.KeyUp:
+		top--
+	case tcell.KeyDown:
+		top++
+	case tcell.KeyPgUp:
+		top -= max(1, v.logPage-1)
+	case tcell.KeyPgDn:
+		top += max(1, v.logPage-1)
+	case tcell.KeyHome:
+		top = 0
+	case tcell.KeyEnd:
+		top = last
 	default:
 		return
 	}
-	v.source, v.scroll = -1, 0
+	if last == 0 || top >= last {
+		v.logTop = -1
+		return
+	}
+	if v.logTop < 0 {
+		v.source = v.logIndex(v.rows[v.selected].snapshot())
+	}
+	v.logTop = max(0, top)
 }
 
 func (v *runView) logIndex(row workState) int {
@@ -288,11 +329,42 @@ func (v *runView) put(x, y, width int, style tcell.Style, s string) {
 	s = runewidth.Truncate(displayText(s), width, "…")
 	for _, r := range s {
 		n := runewidth.RuneWidth(r)
+		// Truncate counts graphemes, but we place the runes individually.
+		if n > width {
+			break
+		}
 		if n > 0 {
 			v.screen.SetContent(x, y, r, nil, style)
 			x += n
+			width -= n
 		}
 	}
+}
+
+func (v *runView) scrollbar(x, y, height, total, top int) {
+	if height >= total {
+		return
+	}
+	thumb := max(1, height*height/total)
+	// Map the first and last scroll positions to the ends of the track.
+	travel := total - height
+	offset := (top*(height-thumb) + travel/2) / travel
+	for i := range height {
+		r, style := '│', muted
+		if i >= offset && i < offset+thumb {
+			r, style = '█', accent
+		}
+		v.screen.SetContent(x, y+i, r, nil, style)
+	}
+}
+
+func (v *runView) divider(y, width int, name string, focused bool) {
+	v.put(0, y, width, muted, strings.Repeat("─", width))
+	label, style := "   "+name+" ", muted
+	if focused {
+		label, style = " › "+name+" ", highlight
+	}
+	v.put(1, y, width-2, style, label)
 }
 
 func (v *runView) render(now time.Time) {
@@ -306,11 +378,16 @@ func (v *runView) render(now time.Time) {
 	v.put(1, 0, 8, accent, "PEIRA")
 	v.put(9, 0, w-20, normal.Bold(true), v.cluster)
 	v.put(w-9, 0, 9, accent, elapsed(v.started, time.Time{}, now))
-	limit := min(len(v.rows), max(1, (h-4)/2))
+	// Leave room for the log title, a diagnostic, one log line and the footer.
+	v.listPage = min(len(v.rows), (h-4)/2, h-8)
+	v.top = max(v.selected-v.listPage+1, min(v.top, v.selected, len(v.rows)-v.listPage))
+	top, limit := v.top, v.listPage
 	if v.expanded {
-		limit = 1
+		top, limit = v.selected, 1
 	}
-	v.top = max(v.selected-limit+1, min(v.top, v.selected, len(v.rows)-limit))
+	// Unlocking marks every list cell dirty in tcell, including the blanks
+	// that erase leftover text after a shorter name.
+	v.screen.LockRegion(0, 3, w, limit, false)
 	var done, active, failed int
 	for i, p := range v.rows {
 		s := p.snapshot()
@@ -336,10 +413,10 @@ func (v *runView) render(now time.Time) {
 		case "PASS":
 			style = good
 		}
-		if i < v.top || i >= v.top+limit {
+		if i < top || i >= top+limit {
 			continue
 		}
-		y := 3 + i - v.top
+		y := 3 + i - top
 		nameStyle := normal
 		if i == v.selected {
 			nameStyle = highlight
@@ -347,7 +424,10 @@ func (v *runView) render(now time.Time) {
 		}
 		v.put(2, y, w-30, nameStyle, s.name)
 		v.put(w-27, y, 18, style, label)
-		v.put(w-9, y, 9, normal, elapsed(s.started, s.stopped, now))
+		v.put(w-9, y, 8, normal, elapsed(s.started, s.stopped, now))
+	}
+	if !v.expanded {
+		v.scrollbar(w-1, 3, limit, len(v.rows), top)
 	}
 	totals := fmt.Sprintf("%d/%d done  %d active  %d queued", done, len(v.rows), active, len(v.rows)-done-active)
 	if failed > 0 {
@@ -357,11 +437,16 @@ func (v *runView) render(now time.Time) {
 		totals = "Cancelling · waiting for cleanup"
 	}
 	v.put(1, 1, w-2, normal, totals)
-	v.put(0, 2, w, muted, strings.Repeat("─", w))
+	v.divider(2, w, "Workloads", !v.logFocus)
+	position := fmt.Sprintf(" %d/%d ", v.selected+1, len(v.rows))
+	v.put(w-len(position)-1, 2, len(position), accent, position)
 	row := v.rows[v.selected].snapshot()
 	y := 4 + limit
-	v.put(0, y-1, w, muted, strings.Repeat("─", w))
-	title := fmt.Sprintf("%d/%d  %s", v.selected+1, len(v.rows), row.name)
+	v.divider(y-1, w, "Logs", v.logFocus)
+	if v.logTop >= 0 {
+		v.put(w-9, y-1, 8, accent, " Paused ")
+	}
+	title := row.name
 	var source *viewLog
 	if n := len(row.logs); n > 0 {
 		idx := v.logIndex(row)
@@ -374,8 +459,8 @@ func (v *runView) render(now time.Time) {
 		v.put(1, y, w-2, bad, row.detail)
 		y++
 	}
-	v.page = max(1, h-y-1)
-	if v.scroll == 0 {
+	v.logPage = h - y - 1
+	if v.logTop < 0 {
 		v.lines = nil
 		if source != nil {
 			v.lines = logLines(source.text(), w-2)
@@ -384,14 +469,27 @@ func (v *runView) render(now time.Time) {
 	if len(v.lines) == 0 {
 		v.put(1, y, w-2, muted, "No log output")
 	}
-	end := len(v.lines) - v.scroll
-	for _, line := range v.lines[max(0, end-v.page):end] {
+	start := max(0, len(v.lines)-v.logPage)
+	if v.logTop >= 0 {
+		// Keep the paused position when zooming or resizing temporarily shows more lines.
+		start = min(v.logTop, start)
+	}
+	v.scrollbar(w-1, y, v.logPage, len(v.lines), start)
+	for _, line := range v.lines[start:min(len(v.lines), start+v.logPage)] {
 		v.put(1, y, w-2, normal, line)
 		y++
 	}
-	hint := "↑↓ work  ←→ log  Enter zoom  PgUp/Dn scroll  End follow  ^C cancel"
-	if v.scroll > 0 {
-		hint = "Paused · PgUp/Dn scroll  End follow  ^C cancel"
+	hint, zoom := "Tab logs  ↑↓ PgUp/Dn select", "  Enter zoom"
+	if v.logFocus {
+		hint = "Tab list  ↑↓ PgUp/Dn scroll  End follow"
+	}
+	if v.expanded {
+		zoom = "  Esc back"
+	}
+	for _, more := range []string{zoom, "  ←→ source", "  ^C cancel"} {
+		if runewidth.StringWidth(hint+more) <= w-2 {
+			hint += more
+		}
 	}
 	v.put(1, h-1, w-2, muted, hint)
 }

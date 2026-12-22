@@ -38,6 +38,7 @@ func TestViewLogScroll(t *testing.T) {
 	if !strings.Contains(frame(s), "line 39") {
 		t.Fatal(frame(s))
 	}
+	v.key(tcell.KeyTab)
 	v.key(tcell.KeyPgUp)
 	v.render(time.Now())
 	before := frame(s)
@@ -63,6 +64,80 @@ func TestViewLogScroll(t *testing.T) {
 	if !strings.Contains(frame(s), "Job read") {
 		t.Fatal(frame(s))
 	}
+}
+
+func TestViewLogScrollbar(t *testing.T) {
+	v, screen := testView(t)
+	log := &viewLog{label: "worker"}
+	for i := 1; i <= 36; i++ {
+		fmt.Fprintf(log, "record %02d\n", i)
+	}
+	v.rows[0].addLog(log, true)
+	v.rows[0].addLog(&viewLog{label: "fixture"}, false)
+	check := func(bar string) {
+		t.Helper()
+		v.render(time.Now())
+		for i, want := range []rune(bar) {
+			r, _, _, _ := screen.GetContent(79, 7+i)
+			if r != want {
+				t.Fatalf("want log scrollbar %s: %s", bar, frame(screen))
+			}
+		}
+	}
+	check("││││││││████")
+	v.key(tcell.KeyTab)
+	v.key(tcell.KeyPgUp)
+	check("││││████││││")
+	v.key(tcell.KeyHome)
+	check("████││││││││")
+	v.key(tcell.KeyPgDn)
+	check("││││████││││")
+	v.key(tcell.KeyEnd)
+	check("││││││││████")
+	v.key(tcell.KeyRight)
+	check(strings.Repeat(" ", 12))
+}
+
+func TestViewPaneFocus(t *testing.T) {
+	v, screen := testView(t)
+	log := &viewLog{label: "worker"}
+	for i := 1; i <= 25; i++ {
+		fmt.Fprintf(log, "record %02d\n", i)
+	}
+	v.rows[0].addLog(log, true)
+	check := func(focus, present, absent string) {
+		t.Helper()
+		v.render(time.Now())
+		got := frame(screen)
+		if !strings.Contains(got, "› "+focus) || !strings.Contains(got, present) || strings.Contains(got, absent) {
+			t.Fatalf("want focus on %s with %q and without %q: %s", focus, present, absent, got)
+		}
+	}
+	check("Workloads", "record 25", "record 13")
+	v.key(tcell.KeyTab)
+	v.key(tcell.KeyUp)
+	check("Logs", "record 13", "record 25")
+	fmt.Fprintln(log, "record 26")
+	v.key(tcell.KeyBacktab)
+	check("Workloads", "record 13", "record 26")
+	v.key(tcell.KeyEnter)
+	screen.SetSize(80, 24)
+	check("Logs", "record 13", "second")
+	v.key(tcell.KeyTab)
+	screen.SetSize(80, 20)
+	check("Workloads", "record 13", "record 25")
+	v.key(tcell.KeyTab)
+	v.key(tcell.KeyDown)
+	check("Logs", "record 26", "Paused")
+	v.key(tcell.KeyEscape)
+	v.key(tcell.KeyEnter)
+	check("Logs", "record 26", "second")
+	v.key(tcell.KeyHome)
+	check("Logs", "record 01", "record 26")
+	v.key(tcell.KeyTab)
+	check("Workloads", "record 01", "record 26")
+	v.key(tcell.KeyDown)
+	check("Workloads", "No log output", "Paused")
 }
 
 func TestViewLiveWorker(t *testing.T) {

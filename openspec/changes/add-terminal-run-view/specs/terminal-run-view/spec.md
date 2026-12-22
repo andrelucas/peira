@@ -30,7 +30,7 @@ Run `go test -run TestViewCLI .` for [terminal preflight and option discovery](.
 
 ### Requirement: Follow concurrent workloads
 
-The terminal view SHALL show elapsed time for the run and each active workload, retain completed durations, and distinguish queued work, fixture setup, execution and cleanup.
+The terminal view SHALL show elapsed time for the run and each active workload, retain completed durations, and distinguish queued work, fixture setup, execution and cleanup. It SHALL show the selected workload's position and display a scrollbar when the overview cannot fit the whole list.
 
 #### Scenario: Watch a group with more workloads than slots
 
@@ -41,9 +41,34 @@ The terminal view SHALL show elapsed time for the run and each active workload, 
 
 Run `go test -run 'TestRunView|TestViewFailureDuringCleanup' .` for [timings, status, input and cancellation](../../../../../view_test.go).
 
+#### Scenario: Navigate a long workload list
+
+- **GIVEN** the overview fits six of twelve workloads
+- **WHEN** the developer presses ↑ from the first workload
+- **THEN** the selection wraps to the last workload, the counter reads `12/12` and the scrollbar reaches the bottom
+- **AND** each row shows its own name without leftover text or overlap with its status
+- **WHEN** the developer enlarges the terminal to fit all twelve workloads
+- **THEN** the scrollbar disappears and the selection stays on the same workload
+
+Run `go test -run 'TestWorkloadScrollbar|TestWorkloadRepaint' .` for [list navigation and redraws](../../../../../view_test.go).
+
+To try scrolling and resizing in a terminal, run `go test -tags uidemo -run TestUIDemo -timeout 0` with [83 simulated workloads](../../../../../view_demo_test.go). Press Ctrl+C to exit.
+
 ### Requirement: Read a worker log during execution
 
-The terminal view SHALL let the developer select a workload and read available worker output while its Job is running. For a case with several Jobs the view SHALL identify which Job produced the output.
+The terminal view SHALL let the developer select a workload and read available worker output while its Job is running. For a case with several Jobs the view SHALL identify which Job produced the output. The view SHALL mark the focused pane and apply ↑/↓, Page Up/Down and Home/End to that pane. The log pane SHALL show a scrollbar when there is more output than fits.
+
+#### Scenario: Navigate one pane at a time
+
+- **GIVEN** the workload list and the selected worker's log each span several pages
+- **WHEN** the developer presses Page Down with Workloads focused
+- **THEN** the selection moves one page through the workloads
+- **WHEN** the developer presses Tab to focus Logs, then ↑ and Page Up
+- **THEN** the log moves back one line and one page, its scrollbar moves up and the workload selection stays put
+- **AND** switching focus with Tab or Shift+Tab preserves the paused log
+- **AND** End in Logs resumes following the selected source
+
+Run `go test -run 'TestViewPaneFocus|TestViewLogScrollbar|TestWorkloadScrollbar' .` for [focus and log navigation](../../../../../view_logs_test.go) and [workload navigation](../../../../../view_test.go).
 
 #### Scenario: Inspect a worker waiting for a fixture
 

@@ -36,9 +36,19 @@ Set `events: test2json` on a workload that writes Go test events as JSON lines t
 
 Use `peira run --ui --group smoke` in a terminal. Selection works as usual, including `--filter`, `--workload` and `--root`. Omit `--ui` for plain progress, including in CI.
 
-The view shows queued workloads, setup, execution and cleanup. Each workload's timer runs from admission through namespace cleanup. Use ↑/↓ or Tab to select a workload and Enter to expand its details. Ctrl+C cancels the run and lets Peira clean up. On completion Peira restores the terminal and prints the verdict and report path.
+The view shows queued workloads, setup, execution and cleanup. Each workload's timer runs from admission through namespace cleanup. The counter above the list shows the selected workload's position.
 
-Use ←/→ to switch between worker Jobs, fixture containers, kapp and driver logs. Page Up, Page Down and Home let you read a snapshot while the run continues. End resumes following that source. Esc returns to the overview and follows the current Job. The viewer keeps up to 128 KiB of recent text per source in memory. Live Pod logs are best effort. The normal collection of worker logs and evidence runs independently.
+Use **Tab** or **Shift+Tab** to switch between Workloads and Logs. The highlighted heading shows which pane has focus. Each pane has its own scrollbar when its contents don't fit.
+
+| Keys | Workloads | Logs |
+| --- | --- | --- |
+| ↑ / ↓ | Select the previous or next workload, wrapping at either end | Scroll one line |
+| Page Up / Page Down | Move one page through the list | Scroll one page |
+| Home / End | Select the first or last workload | Jump to the oldest available line or resume following the log |
+
+Enter toggles log zoom and focuses Logs. Use ←/→ to switch between worker Jobs, fixture containers, kapp and driver logs. Scrolling back pauses the display on a snapshot while the run continues. Tab preserves your place. Esc returns to Workloads and follows the current Job.
+
+The viewer keeps up to 128 KiB of recent text per source in memory. Live Pod logs are best effort. The normal collection of worker logs and evidence runs independently. Ctrl+C cancels the run and lets Peira clean up. On completion Peira restores the terminal and prints the verdict and report path.
 
 ## One-off workloads
 
@@ -205,6 +215,14 @@ For live attach, a profile supplies `attachCommand`. Peira substitutes `{pid}` a
 In attach mode the session timeout starts at `debug_target`, allowing time for the worker to reach the state you want to inspect. Peira accepts one successful debugger launch per attempt. After it finishes or you cancel the case, Peira closes the tunnel and collects the normal artifacts and any available debugger log.
 
 ## Self-tests
+
+To try the terminal view from this checkout without a cluster, run the demo in a terminal.
+
+```sh
+go test -tags uidemo -run TestUIDemo -timeout 0
+```
+
+It shows 83 simulated workloads with long and short names, failures and streaming worker and fixture logs. Press ↑ on the first row to wrap to the last, then Tab to focus Logs. Try ←/→ to switch sources, Page Up to scroll back and End to follow. Ctrl+C exits. The demo keeps everything in memory and leaves existing results alone.
 
 The local cluster needs permission to create disposable namespaces and manage their contents. Install kapp on the caller's `PATH` and make the self-test images available to the cluster. Docker Desktop's local Kubernetes cluster can use the image tags built below. Set `GOARCH` to the cluster architecture if it differs from the build machine.
 
