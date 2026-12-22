@@ -193,10 +193,12 @@ func (c cluster) runTest(ctx context.Context, cfg config, namespace string, test
 		}()
 	}
 	if test.Fixture != "" {
+		test.progress.phase("deploying fixture")
 		if err := c.deployFixture(ctx, namespace, test.Fixture, cfg.Fixtures[test.Fixture], dir, test.fixtureHash); err != nil {
 			return jobResult{err: err, blocked: true}
 		}
 	}
+	test.progress.phase("starting job")
 	job, err := c.startJob(ctx, namespace, "test", test, cfg.Timeout)
 	if err != nil {
 		return jobResult{err: fmt.Errorf("submit Job: %w", err), blocked: true}
@@ -211,6 +213,7 @@ func (c cluster) runTest(ctx context.Context, cfg config, namespace string, test
 			return result
 		}
 	}
+	test.progress.job(job, test.testContainer(), dir)
 	return c.observeJob(ctx, namespace, job, test, dir, onFailure)
 }
 
@@ -231,6 +234,7 @@ func (c cluster) deployFixture(ctx context.Context, namespace, name, manifest, d
 }
 
 func (c cluster) observeJob(ctx context.Context, namespace string, job *batch.Job, test testConfig, dir string, onFailure func(*liveFailure)) (result jobResult) {
+	test.progress.phase("waiting for pod")
 	collect := c.collectJob
 	if test.Evidence {
 		collect = c.collectEvidenceJob
@@ -290,6 +294,7 @@ func (c cluster) observeJob(ctx context.Context, namespace string, job *batch.Jo
 
 func (c cluster) collectJob(ctx context.Context, namespace string, job *batch.Job, test testConfig, output string) jobResult {
 	condition, waitErr := c.waitJob(ctx, namespace, job)
+	test.progress.phase("collecting")
 	result := jobResult{condition: condition, err: waitErr}
 	retainPartial := test.caseJob || test.debug != nil
 	if !test.caseJob {

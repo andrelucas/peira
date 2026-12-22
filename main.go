@@ -37,6 +37,16 @@ func main() {
 }
 
 func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "clean" {
+		if len(args) == 2 && (args[1] == "-h" || args[1] == "--help" || args[1] == "-help") {
+			fmt.Fprintln(stdout, "Usage: peira clean\n\nRemove temporary files from completed runs in .peira/results, keeping report.json.")
+			return nil
+		}
+		if len(args) != 1 {
+			return errors.New("usage: peira clean")
+		}
+		return cleanResults(filepath.Join(root, ".peira", "results"))
+	}
 	if len(args) > 0 && args[0] == "once" {
 		return runOnceCLI(ctx, args[1:], root, stdout, stderr)
 	}
@@ -44,11 +54,11 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		return runAttachCLI(ctx, args[2:], stdout, stderr)
 	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Fprintln(stdout, "Usage: peira run [options], peira once --image IMAGE -- COMMAND [ARG...], or peira debug --workload NAME [options]")
+		fmt.Fprintln(stdout, "Usage: peira run [--ui] [options], peira clean, peira once --image IMAGE -- COMMAND [ARG...], or peira debug --workload NAME [options]")
 		return nil
 	}
 	if len(args) == 0 || (args[0] != "run" && args[0] != "debug") {
-		return errors.New("usage: peira run [options] from the source-tree root")
+		return errors.New("usage: peira run [options] or peira clean from the source-tree root")
 	}
 	flags := flag.NewFlagSet("peira "+args[0], flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -67,6 +77,7 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	var debugTimeout time.Duration
 	var debugJSON bool
 	var debugAttach bool
+	var ui bool
 	debugging := args[0] == "debug"
 	if debugging {
 		flags.StringVar(&debugger, "debugger", "", "configured debugger profile")
@@ -75,6 +86,8 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		flags.DurationVar(&debugTimeout, "session-timeout", 30*time.Minute, "debug time after the worker is ready")
 		flags.BoolVar(&debugJSON, "json", false, "write debugger events as JSON lines")
 		flags.BoolVar(&debugAttach, "attach", false, "run normally with optional live debugger attachment")
+	} else {
+		flags.BoolVar(&ui, "ui", false, "watch workload progress and logs in the terminal")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -169,10 +182,15 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	if err != nil {
 		return fmt.Errorf("load Kubernetes context: %w", err)
 	}
-	if err := os.MkdirAll(*output, 0700); err != nil {
-		return err
+	var view *runView
+	if ui {
+		view, err = openView(stdout, api, tests)
+		if err != nil {
+			return err
+		}
+		defer view.close()
 	}
-	runDir, err := os.MkdirTemp(*output, "run-")
+	run, err := startRun(*output, flags)
 	if err != nil {
 		return err
 	}
@@ -181,7 +199,19 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		defer debug.cancel(nil)
 		tests[0].debug = debug
 	}
-	report := api.run(ctx, cfg, tests, runDir, stdout, *failFast)
+	progress := stdout
+	if view != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		view.start(cancel)
+		progress = io.Discard
+	}
+	report := api.run(ctx, cfg, tests, run.dir, progress, *failFast)
+	if view != nil {
+		view.close()
+		view.summary(stdout, report)
+	}
 	summary := report.Results.Summary
 	failures := summary.Failed > 0 || len(report.Results.Errors) > 0
 	verdict := "passed"
@@ -195,8 +225,8 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		}
 		report.Results.Extra["debugStatus"] = verdict
 	}
-	path := filepath.Join(runDir, "report.json")
-	if err := writeJSON(path, report); err != nil {
+	path := filepath.Join(run.dir, "report.json")
+	if err := run.writeReport(report); err != nil {
 		return fmt.Errorf("write combined CTRF report: %w", err)
 	}
 	if debugJSON {
@@ -369,6 +399,7 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 		}
 		workload.Namespace, workload.Status, workload.ExitCode = event.namespace, strings.ToLower(status), result.exitCode
 		workload.Admitted, workload.Collected, workload.FirstFailure = event.admitted, event.collected, result.firstFailure
+		test.progress.result(status, result.err, event.collected != 0)
 		if result.err != nil {
 			print("%-8s %s  %s\n", status, test.Name, result.err)
 		} else {
@@ -398,6 +429,7 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 			}
 			workloads[index].ArtifactDir = artifactDir
 			event := completion{index: index, namespace: name, admitted: time.Now().UnixMilli()}
+			test.progress.phase("allocating")
 			namespace, err := c.newNamespace(ctx, name, runID, test.Name)
 			if err != nil {
 				event.result.err = fmt.Errorf("create namespace %s: %w", name, err)
@@ -409,7 +441,13 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 			active++
 			exclusiveActive = test.Exclusive
 			go func() {
+				if test.progress != nil {
+					logCtx, stopLogs := context.WithCancel(ctx)
+					defer stopLogs()
+					test.progress.watch(logCtx, namespace.Name, testDir, test)
+				}
 				onFailure := func(failure *liveFailure) {
+					test.progress.diagnostic(failure.Test + "  " + failure.Output)
 					if len(test.Driver) == 0 {
 						closeAdmission()
 					}
@@ -442,6 +480,7 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 		if admissionClosed.Load() {
 			for ; next < len(tests); next++ {
 				test := tests[next]
+				test.progress.result("NOT RUN", nil, false)
 				workloads[next].Status, workloads[next].Reason = "not_run", "fail-fast"
 				print("NOT RUN  %s  fail-fast\n", test.Name)
 			}
@@ -456,6 +495,7 @@ func (c cluster) run(parent context.Context, cfg config, tests []testConfig, dir
 		}
 		active--
 		workloads[event.index].Finished = event.finished
+		tests[event.index].progress.finished(event.cleanupErr)
 		if event.cleanupErr != nil {
 			addError("cleanup "+event.namespace, event.cleanupErr)
 			cancel()

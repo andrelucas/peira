@@ -66,17 +66,15 @@ func runOnceCLI(ctx context.Context, args []string, root string, stdout, stderr 
 		defer os.Remove(snapshot.archive)
 		test.once.workspace = snapshot
 	}
-	if err := os.MkdirAll(*output, 0700); err != nil {
-		return err
-	}
-	runDir, err := os.MkdirTemp(*output, "run-")
+	run, err := startRun(*output, flags)
 	if err != nil {
 		return err
 	}
+	runDir := run.dir
 	cfg := config{root: *workspace, Concurrency: 1, Timeout: *timeout}
 	report := api.run(ctx, cfg, []testConfig{test}, runDir, stdout, false)
 	reportFile := filepath.Join(runDir, "report.json")
-	if err := writeJSON(reportFile, report); err != nil {
+	if err := run.writeReport(report); err != nil {
 		return fmt.Errorf("write combined CTRF report: %w", err)
 	}
 	summary := report.Results.Summary

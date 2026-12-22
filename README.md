@@ -30,6 +30,14 @@ By default, test containers write one report smaller than 4 KiB at `PEIRA_REPORT
 
 Set `events: test2json` on a workload that writes Go test events as JSON lines to container output. Peira prints the first named failure and its available assertion output while the Job is running. The workload also supplies its final JUnit or CTRF report. With `--fail-fast`, Peira stops admitting queued workloads after a failure, lists them as `not_run`, and lets admitted workloads finish and clean up.
 
+## Terminal view
+
+Use `peira run --ui --group smoke` in a terminal. Selection works as usual, including `--filter`, `--workload` and `--root`. Omit `--ui` for plain progress, including in CI.
+
+The view shows queued workloads, setup, execution and cleanup. Each workload's timer runs from admission through namespace cleanup. Use ↑/↓ or Tab to select a workload and Enter to expand its details. Ctrl+C cancels the run and lets Peira clean up. On completion Peira restores the terminal and prints the verdict and report path.
+
+Use ←/→ to switch between worker Jobs, fixture containers, kapp and driver logs. Page Up, Page Down and Home let you read a snapshot while the run continues. End resumes following that source. Esc returns to the overview and follows the current Job. The viewer keeps up to 128 KiB of recent text per source in memory. Live Pod logs are best effort. The normal collection of worker logs and evidence runs independently.
+
 ## One-off workloads
 
 Use `peira once` to run a command in its own namespace without a `.peira/config.yaml`. Supply an image the cluster can run and pass the command and arguments after `--`.
@@ -48,6 +56,10 @@ The command prints the paths to its CTRF report, worker log, and any evidence ar
 ## Run results for other tools
 
 Peira prints the path to a CTRF `report.json` for each invocation. Give that file to a results consumer, or keep the whole run directory alongside it for raw reports, worker logs, and available evidence.
+
+In the default `.peira/results/` directory, `peira run`, `peira once` and `peira debug` keep each combined `report.json`. The next default run removes temporary files from completed runs, including raw reports, logs and `evidence.tar`. Use `peira clean` to do the same locally without starting a run. Active runs and older runs without a cleanup list are left alone.
+
+To keep a complete run, pass `--output PATH` or copy the run directory before cleanup. Artifact paths in older reports may refer to files that have expired.
 
 The report includes the run ID, start and stop times, normalized test IDs and outcomes, and execution errors. `results.extra.workloads` records each workload's collection time, artifact directory, and the observed Job, Pod, and image identities when available. Cases retain the identities of their individual Jobs. `results.extra.sourceCommit` records the source checkout's Git commit when available, including the checkout supplied through `peira once --workspace`. External consumers own report rendering and comparisons across runs.
 

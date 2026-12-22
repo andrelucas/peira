@@ -31,6 +31,7 @@ type caseSession struct {
 	name      string
 	dir       string
 	onFailure func(*liveFailure)
+	progress  *workProgress
 	debug     *debugSession
 	mu        sync.Mutex
 	jobs      map[string]*activeCaseJob
@@ -79,6 +80,7 @@ func (s *caseSession) start(request caseJobRequest) (caseJobHandle, error) {
 	active := &activeCaseJob{job: created, done: make(chan struct{})}
 	s.jobs[job.Name] = active
 	s.order = append(s.order, active)
+	s.progress.job(created, test.testContainer(), dir)
 	go func() {
 		result := s.cluster.observeJob(s.ctx, s.namespace, created, test, dir, s.onFailure)
 		active.result = caseJobObservation(result, test, dir, created.Name)
@@ -203,6 +205,7 @@ func (c cluster) runCase(ctx context.Context, cfg config, namespace string, test
 	}
 	manifest, digest := cfg.Fixtures[test.Fixture], test.fixtureHash
 	if len(test.Renderer) != 0 {
+		test.progress.phase("rendering fixture")
 		file, err := os.CreateTemp("", "peira-fixture-*.yaml")
 		if err != nil {
 			return jobResult{err: err, blocked: true}
@@ -218,6 +221,7 @@ func (c cluster) runCase(ctx context.Context, cfg config, namespace string, test
 		}
 	}
 	if manifest != "" {
+		test.progress.phase("deploying fixture")
 		result.fixture, result.fixtureHash = test.fixtureName(), digest
 		if err := c.deployFixture(ctx, namespace, result.fixture, manifest, dir, digest); err != nil {
 			result.err, result.blocked = err, true
@@ -228,14 +232,16 @@ func (c cluster) runCase(ctx context.Context, cfg config, namespace string, test
 	sessionCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	session := &caseSession{ctx: sessionCtx, cluster: c, namespace: namespace, name: test.Name, dir: dir,
-		onFailure: onFailure, debug: test.debug, jobs: make(map[string]*activeCaseJob)}
+		onFailure: onFailure, progress: test.progress, debug: test.debug, jobs: make(map[string]*activeCaseJob)}
 	socket, closeServer, err := session.serve()
 	if err != nil {
 		result.err, result.blocked = err, true
 		return result
 	}
+	test.progress.phase("running driver")
 	reportPath := filepath.Join(dir, "case"+reportExtension(test.Report))
 	result.err = c.driveCase(ctx, cfg, test, namespace, dir, socket, reportPath)
+	test.progress.phase("collecting")
 	stop()
 	closeServer()
 	result.jobs, err = session.finish()

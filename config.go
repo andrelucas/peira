@@ -51,6 +51,7 @@ type testConfig struct {
 	caseJob      bool
 	debug        *debugSession
 	once         *onceWorkload
+	progress     *workProgress
 }
 
 func loadConfig(root string) (config, error) {

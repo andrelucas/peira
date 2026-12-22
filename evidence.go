@@ -108,6 +108,7 @@ func (c cluster) collectEvidenceJobWithWindows(ctx context.Context, namespace st
 		}
 		return terminal != nil, err
 	})
+	test.progress.phase("collecting")
 	result := jobResult{condition: terminal}
 	if observed != nil {
 		result.observePod(observed, container)
