@@ -370,6 +370,9 @@ func (v *runView) divider(y, width int, name string, focused bool) {
 func (v *runView) render(now time.Time) {
 	w, h := v.screen.Size()
 	v.screen.Clear()
+	// A write outside tcell can scroll the entire terminal. Unlocking marks
+	// even unchanged spaces dirty, so Show erases any displaced text.
+	v.screen.LockRegion(0, 0, w, h, false)
 	defer v.screen.Show()
 	if w < 42 || h < 10 {
 		v.put(0, 0, w, normal, "Peira · enlarge terminal (42×10)")
@@ -385,9 +388,6 @@ func (v *runView) render(now time.Time) {
 	if v.expanded {
 		top, limit = v.selected, 1
 	}
-	// Unlocking marks every list cell dirty in tcell, including the blanks
-	// that erase leftover text after a shorter name.
-	v.screen.LockRegion(0, 3, w, limit, false)
 	var done, active, failed int
 	for i, p := range v.rows {
 		s := p.snapshot()

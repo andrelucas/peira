@@ -21,6 +21,26 @@ import (
 	"k8s.io/client-go/rest"
 )
 
+func TestViewRepaintAfterScroll(t *testing.T) {
+	v, screen := testView(t)
+	source := &viewLog{label: "Job test / worker"}
+	source.Write([]byte("a log line longer than the source and workload heading\n"))
+	v.rows[0].addLog(source, true)
+	v.render(v.started)
+	want := frame(screen)
+	// A newline from another writer scrolls the terminal underneath tcell.
+	// The log moves into the heading and the key guide moves into the log.
+	cells, width, _ := screen.GetContents()
+	for range 3 {
+		copy(cells, cells[width:])
+		clear(cells[len(cells)-width:])
+		v.render(v.started)
+		if got := frame(screen); got != want {
+			t.Fatalf("stale text after terminal scroll: %s", got)
+		}
+	}
+}
+
 func TestViewLogScroll(t *testing.T) {
 	v, s := testView(t)
 	p := v.rows[0]

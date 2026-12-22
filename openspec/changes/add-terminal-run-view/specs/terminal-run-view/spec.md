@@ -81,7 +81,12 @@ Run `go test -run 'TestViewPaneFocus|TestViewLogScrollbar|TestWorkloadScrollbar'
 - **WHEN** the developer scrolls back in a worker log and another Job starts
 - **THEN** the view keeps the selected source and earlier output visible until the developer resumes following or changes selection
 
-Run `go test -run 'TestViewLogScroll|TestViewLiveWorker' .` for [live log delivery, bounded scrollback and source selection](../../../../../view_logs_test.go).
+#### Scenario: Recover from terminal output during a run
+
+- **WHEN** other output scrolls the terminal while the view is active
+- **THEN** the next refresh restores the log heading, log lines and a single key guide on the bottom row without a resize
+
+Run `go test -run 'TestViewLogScroll|TestViewLiveWorker|TestViewRepaintAfterScroll' .` for [live log delivery, bounded scrollback, source selection and redraws](../../../../../view_logs_test.go).
 
 ### Requirement: Observe the same run and verdict
 
