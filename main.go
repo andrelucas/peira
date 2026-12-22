@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	runtimeDebug "runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -23,12 +24,7 @@ import (
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	var err error
-	if len(os.Args) > 1 && os.Args[1] == "job" {
-		err = runJobCLI(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
-	} else {
-		err = runCLI(ctx, os.Args[1:], ".", os.Stdout, os.Stderr)
-	}
+	err := runCLI(ctx, os.Args[1:], ".", os.Stdout, os.Stderr)
 	cancel()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -37,8 +33,25 @@ func main() {
 }
 
 func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.Writer) error {
-	if len(args) > 0 && args[0] == "clean" {
-		if len(args) == 2 && (args[1] == "-h" || args[1] == "--help" || args[1] == "-help") {
+	if len(args) == 0 || len(args) == 1 && (isHelp(args[0]) || args[0] == "help") {
+		fmt.Fprint(stdout, rootHelp)
+		return nil
+	}
+	if args[0] == "help" {
+		topic := strings.Join(args[1:], " ")
+		switch topic {
+		case "-h", "--help", "-help":
+			fmt.Fprint(stdout, rootHelp)
+			return nil
+		case "run", "clean", "once", "debug", "debug attach", "job", "job start", "job await", "version":
+			args = append(strings.Fields(topic), "--help")
+		default:
+			return fmt.Errorf("unknown help topic %q. Run 'peira -h' to see available commands", topic)
+		}
+	}
+	switch args[0] {
+	case "clean":
+		if len(args) == 2 && isHelp(args[1]) {
 			fmt.Fprintln(stdout, "Usage: peira clean\n\nRemove temporary files from completed runs in .peira/results, keeping report.json.")
 			return nil
 		}
@@ -46,22 +59,30 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 			return errors.New("usage: peira clean")
 		}
 		return cleanResults(filepath.Join(root, ".peira", "results"))
-	}
-	if len(args) > 0 && args[0] == "once" {
-		return runOnceCLI(ctx, args[1:], root, stdout, stderr)
-	}
-	if len(args) >= 2 && args[0] == "debug" && args[1] == "attach" {
-		return runAttachCLI(ctx, args[2:], stdout, stderr)
-	}
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Fprintln(stdout, "Usage: peira run [--ui] [options], peira clean, peira once --image IMAGE -- COMMAND [ARG...], or peira debug --workload NAME [options]")
+	case "once":
+		return runOnceCLI(ctx, args[1:], root, stdout)
+	case "job":
+		return runJobCLI(ctx, args[1:], os.Stdin, stdout)
+	case "debug":
+		if len(args) > 1 && args[1] == "attach" {
+			return runAttachCLI(ctx, args[2:], stdout)
+		}
+	case "version", "--version":
+		if len(args) == 2 && isHelp(args[1]) {
+			fmt.Fprint(stdout, versionHelp)
+			return nil
+		}
+		if len(args) != 1 {
+			return errors.New("usage: peira version")
+		}
+		info, _ := runtimeDebug.ReadBuildInfo()
+		fmt.Fprintln(stdout, formatVersion(info))
 		return nil
-	}
-	if len(args) == 0 || (args[0] != "run" && args[0] != "debug") {
-		return errors.New("usage: peira run [options] or peira clean from the source-tree root")
+	case "run":
+	default:
+		return fmt.Errorf("unknown command %q. Run 'peira -h' to see available commands", args[0])
 	}
 	flags := flag.NewFlagSet("peira "+args[0], flag.ContinueOnError)
-	flags.SetOutput(stderr)
 	group := flags.String("group", "", "run a named group")
 	filter := flags.String("filter", "", "select test names containing this text")
 	label := flags.String("label", "", "select tests with this label")
@@ -79,7 +100,9 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	var debugAttach bool
 	var ui bool
 	debugging := args[0] == "debug"
+	help := runHelp
 	if debugging {
+		help = debugHelp
 		flags.StringVar(&debugger, "debugger", "", "configured debugger profile")
 		flags.StringVar(&debugJob, "job", "", "Job name to debug in a case")
 		flags.IntVar(&localPort, "local-port", 0, "local loopback port (0 allocates a free port)")
@@ -89,7 +112,7 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	} else {
 		flags.BoolVar(&ui, "ui", false, "watch workload progress and logs in the terminal")
 	}
-	if err := flags.Parse(args[1:]); err != nil {
+	if err := parseCLIFlags(flags, args[1:], stdout, help); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}

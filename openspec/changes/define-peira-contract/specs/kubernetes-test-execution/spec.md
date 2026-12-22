@@ -36,6 +36,17 @@ Peira SHALL discover its configuration at a standard location in the source tree
 - **WHEN** the caller invokes the run command from the source root
 - **THEN** Peira executes the configured selection and reports the verdict in that invocation
 
+### Requirement: Discover commands and identify the executable
+
+Peira SHALL show available commands and examples with top-level help, and show usage and options for individual commands. Peira SHALL report the running binary's version through `peira version` and `peira --version`.
+
+#### Scenario: Ask for help or version outside a source tree
+
+- **WHEN** a caller requests help or version information without a Peira configuration or usable kubeconfig
+- **THEN** Peira prints the requested information and exits successfully
+
+[CLI discovery checks](../../../../../cli_test.go)
+
 ### Requirement: Declarative fixtures
 
 Peira SHALL assign each selected test a uniquely named disposable namespace, manage its fixture manifests with kapp, wait for readiness before starting the test workload, and reclaim its resources after collecting available evidence. The namespace SHALL carry the configured workload or case name in a `peira.dev/test` label value adapted to Kubernetes label rules and the exact name in a `peira.dev/test` annotation.

@@ -17,9 +17,8 @@ type onceWorkload struct {
 	workspace *workspaceSnapshot
 }
 
-func runOnceCLI(ctx context.Context, args []string, root string, stdout, stderr io.Writer) error {
+func runOnceCLI(ctx context.Context, args []string, root string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("peira once", flag.ContinueOnError)
-	flags.SetOutput(stderr)
 	var test testConfig
 	flags.StringVar(&test.Image, "image", "", "worker image (required)")
 	flags.StringVar(&test.Name, "name", "", "workload name (defaults to the command name)")
@@ -29,11 +28,7 @@ func runOnceCLI(ctx context.Context, args []string, root string, stdout, stderr 
 	kubeconfig := flags.String("kubeconfig", "", "path to a kubeconfig file")
 	contextName := flags.String("context", "", "kubeconfig context")
 	output := flags.String("output", filepath.Join(root, ".peira", "results"), "parent directory for run reports")
-	flags.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: peira once --image IMAGE [options] -- COMMAND [ARG...]")
-		flags.PrintDefaults()
-	}
-	if err := flags.Parse(args); err != nil {
+	if err := parseCLIFlags(flags, args, stdout, onceHelp); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}

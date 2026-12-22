@@ -8,6 +8,8 @@ Install the CLI with Go 1.25 or later.
 go install github.com/andrelucas/peira@latest
 ```
 
+Use `peira -h` to find commands and examples, and `peira run -h` to see the options for a command. `peira version` or `peira --version` shows the installed binary's version and source revision when available.
+
 To build and run from this checkout, use the source-tree self-test configuration.
 
 ```sh

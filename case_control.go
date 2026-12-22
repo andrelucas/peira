@@ -80,10 +80,9 @@ func writeCaseReply(w http.ResponseWriter, reply caseReply, err error) {
 	_ = json.NewEncoder(w).Encode(reply)
 }
 
-func runJobCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	const usage = "usage: peira job start [--container NAME] [--report junit|ctrf] [--evidence] [--events test2json] < manifest.yaml or peira job await NAME UID"
-	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(stdout, usage)
+func runJobCLI(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	if len(args) == 0 || isHelp(args[0]) {
+		fmt.Fprint(stdout, jobHelp)
 		return nil
 	}
 	var request any
@@ -91,19 +90,18 @@ func runJobCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	case "start":
 		var start caseJobRequest
 		flags := flag.NewFlagSet("peira job start", flag.ContinueOnError)
-		flags.SetOutput(stderr)
 		flags.StringVar(&start.Container, "container", "", "container to observe")
 		flags.StringVar(&start.Report, "report", "", "optional junit or ctrf report")
 		flags.BoolVar(&start.Evidence, "evidence", false, "collect files in PEIRA_EVIDENCE_DIR")
 		flags.StringVar(&start.Events, "events", "", "optional test2json live output")
-		if err := flags.Parse(args[1:]); err != nil {
+		if err := parseCLIFlags(flags, args[1:], stdout, jobStartHelp); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				return nil
 			}
 			return err
 		}
 		if flags.NArg() != 0 {
-			return errors.New(usage)
+			return errors.New("usage: peira job start [options] < manifest.yaml")
 		}
 		const manifestLimit = 2 << 20
 		manifest, err := io.ReadAll(io.LimitReader(stdin, manifestLimit+1))
@@ -116,12 +114,16 @@ func runJobCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		start.Manifest = manifest
 		request = start
 	case "await":
+		if len(args) == 2 && isHelp(args[1]) {
+			fmt.Fprint(stdout, jobAwaitHelp)
+			return nil
+		}
 		if len(args) != 3 || args[1] == "" || args[2] == "" {
 			return errors.New("usage: peira job await NAME UID")
 		}
 		request = caseJobHandle{Name: args[1], UID: types.UID(args[2])}
 	default:
-		return errors.New(usage)
+		return fmt.Errorf("unknown job command %q. Run 'peira job -h' for details", args[0])
 	}
 	socket := os.Getenv("PEIRA_CASE_SOCKET")
 	if socket == "" {

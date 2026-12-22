@@ -50,14 +50,13 @@ type attachRequest struct {
 	sent     chan struct{}
 }
 
-func runAttachCLI(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+func runAttachCLI(ctx context.Context, args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("peira debug attach", flag.ContinueOnError)
-	flags.SetOutput(stderr)
 	session := flags.String("session", "", "path to the active debug-target.json")
 	var selector attachSelector
 	flags.StringVar(&selector.Process, "process", "", "exact absolute executable path inside the worker")
 	flags.IntVar(&selector.PID, "pid", 0, "process ID inside the worker")
-	if err := flags.Parse(args); err != nil {
+	if err := parseCLIFlags(flags, args, stdout, attachHelp); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
