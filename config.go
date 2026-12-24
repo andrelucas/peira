@@ -49,6 +49,7 @@ type testConfig struct {
 	fixtureHash  string
 	templateHash string
 	replay       *replayPlan
+	retry        bool
 	caseJob      bool
 	debug        *debugSession
 	once         *onceWorkload

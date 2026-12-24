@@ -65,21 +65,32 @@ Enter toggles log zoom and focuses Logs. Use ←/→ to switch between worker Jo
 
 The viewer keeps up to 128 KiB of recent text per source in memory. Live Pod logs are best effort. The normal collection of worker logs and evidence runs independently. Ctrl+C cancels the run and lets Peira clean up. On completion Peira restores the terminal and prints the verdict and report path.
 
-## Resume an interrupted run
+## Resume a run or retry failures
 
 Ctrl+C in either view stops admission, lets Peira clean up and writes the report. The command exits 130 and sets `results.extra.cancelled` to `true`. A normal test failure or timeout exits 1.
 
-Run the following from the project root with the report path printed by the interrupted run.
+Use the report path printed by Peira. The two options work independently or together.
 
 ```sh
-peira run --resume .peira/results/run-123/report.json
+report=.peira/results/run-123/report.json
+peira run --retry-failed "$report"
+peira run --resume "$report"
+peira run --resume "$report" --retry-failed
 ```
 
-The report supplies the selection. Use the same Kubernetes context and project inputs. You can add `--ui`, `--order`, `--fail-fast` or `--output`. Peira checks the selected workloads, templates, declared images, fixture inputs and any selected roots and binary digests before admission. For drivers it checks the commands and regular files supplied as arguments. Keep external driver inputs stable and pin images by digest when tags can move.
+| Options | What runs | What counts in the new report |
+| --- | --- | --- |
+| `--retry-failed REPORT` | Only failed workloads, using the current build | Only the new results |
+| `--resume REPORT` | Work left unfinished by cancellation or fail-fast | Earlier completed results, including failures, plus the new results |
+| `--resume REPORT --retry-failed` | Failed workloads first, then unfinished work | The retry replaces the earlier failure. Other completed results carry forward. |
 
-Only unfinished workloads enter the queue. An interrupted workload, including a multi-Job case, starts again in a fresh namespace. Completed results count once. An earlier failure keeps the final verdict red even if all new work passes. This includes a named live failure observed before a worker could write its final report. `--fail-fast` stops admission on new failures.
+To check a fix, use `--retry-failed REPORT` alone. Peira selects the failed workload names in the current configuration and records the source run ID in `results.extra.retryOf`. Each selected workload runs in full, including a multi-Job case. A named live test failure counts even if the worker was interrupted before writing its final report. An execution error alone does not identify a failed test.
 
-Each attempt writes a new combined report. `results.extra.resumedFrom` names the preceding run. A retained workload's `originRunId`, namespace, Job and Pod identities identify the attempt that produced it. If interrupted again, resume from the latest report.
+With `--resume`, use the same Kubernetes context and project inputs. Peira checks the selected workloads, templates, declared images, fixture inputs and any selected roots and binary digests before admission. For drivers it checks the commands and regular files supplied as arguments. Keep external driver inputs stable and pin images by digest when tags can move.
+
+You can add `--ui`, `--order`, `--fail-fast` or `--output` to any of the three commands. Retries take precedence within each priority level and stay on their side of exclusive workloads. Peira uses the usual ordering within each group and fills available slots without waiting for all retries to finish. `--fail-fast` stops admission on new failures.
+
+Each resume writes a new combined report. `results.extra.resumedFrom` names the preceding run. A retained workload's `originRunId`, namespace, Job and Pod identities identify the attempt that produced it. If interrupted again, resume from the latest report.
 
 Resume before starting a fresh run or using `peira clean` to keep the raw evidence. Peira carries available files into the new result directory. A report alone cannot restore expired files.
 

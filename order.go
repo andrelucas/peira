@@ -71,8 +71,8 @@ func (c completion) completeSample() bool {
 }
 
 func orderWorkloads(tests []testConfig, order string, failFast bool, history durationHistory) {
-	if order == "declared" || len(history) == 0 {
-		return
+	if order == "declared" {
+		history = nil
 	}
 	shortest := order == "shortest" || (order == "" && failFast)
 	estimates := make(map[string]int64, len(tests))
@@ -96,6 +96,12 @@ func orderWorkloads(tests []testConfig, order string, failFast bool, history dur
 			end++
 		}
 		slices.SortStableFunc(tests[:end], func(a, b testConfig) int {
+			if a.retry != b.retry {
+				if a.retry {
+					return -1
+				}
+				return 1
+			}
 			x, y := estimates[a.Name], estimates[b.Name]
 			if shortest || x == 0 || y == 0 {
 				return cmp.Compare(x, y) // Unseen workloads lead either order.

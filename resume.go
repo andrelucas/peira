@@ -29,17 +29,22 @@ type resumePlan struct {
 			Cancelled                                *bool
 		}
 	}
-	dir   string
-	prior map[string]workloadResult
-	kept  []workloadResult
+	dir         string
+	prior       map[string]workloadResult
+	kept        []workloadResult
+	retryFailed bool
 }
 
-func readResume(path string) (*resumePlan, error) {
+func (w workloadResult) failed() bool {
+	return w.Status == "fail" || w.FirstFailure != nil
+}
+
+func readResume(path string, retryFailed bool) (*resumePlan, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	p := &resumePlan{dir: filepath.Dir(path), prior: make(map[string]workloadResult)}
+	p := &resumePlan{dir: filepath.Dir(path), prior: make(map[string]workloadResult), retryFailed: retryFailed}
 	if err := json.Unmarshal(data, p); err != nil {
 		return nil, err
 	}
@@ -64,9 +69,7 @@ func readResume(path string) (*resumePlan, error) {
 			}
 		}
 	}
-	if !cancelled {
-		return nil, errors.New("the recorded run was not cancelled")
-	}
+	var failed, stopped bool
 	for _, w := range extra.Workloads {
 		if _, ok := p.prior[w.Name]; w.Name == "" || ok || w.Image != "" || len(w.Command) != 0 {
 			return nil, fmt.Errorf("invalid or duplicate configured workload %q", w.Name)
@@ -74,7 +77,15 @@ func readResume(path string) (*resumePlan, error) {
 		if interrupted[w.Name] && (w.Status == "error" || w.Status == "blocked") {
 			w.Reason = "cancelled"
 		}
+		failed = failed || w.failed()
+		stopped = stopped || w.Status == "not_run" && w.Reason == "fail-fast"
 		p.prior[w.Name] = w
+	}
+	if !cancelled && !stopped && !(retryFailed && failed) {
+		if retryFailed {
+			return nil, errors.New("no failed workloads in the recorded run")
+		}
+		return nil, errors.New("the recorded run was neither cancelled nor stopped by fail-fast")
 	}
 	return p, nil
 }
@@ -152,6 +163,8 @@ func (p *resumePlan) pending(tests []testConfig) ([]testConfig, error) {
 		case !reflect.DeepEqual(w.Selection, test.selection):
 			return nil, fmt.Errorf("workload %q: selected roots or binary changed", test.Name)
 		}
+		test.retry = p.retryFailed && w.failed()
+		run := test.retry
 		switch w.Status {
 		case "pass", "fail", "skip":
 			counts := summarize(cases[test.Name])
@@ -159,25 +172,26 @@ func (p *resumePlan) pending(tests []testConfig) ([]testConfig, error) {
 				return nil, fmt.Errorf("workload %q has inconsistent recorded outcomes", test.Name)
 			}
 		case "blocked", "error", "not_run":
-			if w.Status == "not_run" || w.Admitted == 0 || w.Reason == "cancelled" {
-				// The final report may never have been written after a live failure.
-				// Restart the incomplete workload but retain the observed failure.
-				if failure := w.FirstFailure; failure != nil {
-					p.Results.Errors = append(p.Results.Errors, reportError{
-						Message: fmt.Sprintf("%s failed before cancellation in run %s", failure.Test, p.RunID),
-						Extra:   map[string]any{"stage": w.Name, "firstFailure": failure, "originRunId": p.RunID},
-					})
-				}
-				if len(test.Driver) == 0 && w.ImageDigest != "" {
-					if err := test.planWorkerImage(w, ""); err != nil {
-						return nil, fmt.Errorf("workload %q: %w", w.Name, err)
-					}
-				}
-				pending = append(pending, test)
-				continue
-			}
+			run = run || w.Status == "not_run" || w.Admitted == 0 || w.Reason == "cancelled"
 		default:
 			return nil, fmt.Errorf("workload %q has unknown status %q", w.Name, w.Status)
+		}
+		if run {
+			// An incomplete worker may have reported a failure before writing
+			// its final report. Only an explicit retry can replace it.
+			if failure := w.FirstFailure; failure != nil && !test.retry {
+				p.Results.Errors = append(p.Results.Errors, reportError{
+					Message: fmt.Sprintf("%s failed before cancellation in run %s", failure.Test, p.RunID),
+					Extra:   map[string]any{"stage": w.Name, "firstFailure": failure, "originRunId": p.RunID},
+				})
+			}
+			if len(test.Driver) == 0 && w.ImageDigest != "" {
+				if err := test.planWorkerImage(w, ""); err != nil {
+					return nil, fmt.Errorf("workload %q: %w", w.Name, err)
+				}
+			}
+			pending = append(pending, test)
+			continue
 		}
 		keep[w.Name] = true
 		if w.OriginRunID == "" {

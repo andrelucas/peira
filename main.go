@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -105,7 +106,8 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	var debugAttach bool
 	var ui bool
 	var order string
-	var resume string
+	var resume, retryReport string
+	var retryFailed bool
 	debugging := args[0] == "debug"
 	help := runHelp
 	if debugging {
@@ -118,11 +120,23 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 		flags.BoolVar(&debugAttach, "attach", false, "run normally with optional live debugger attachment")
 	} else {
 		flags.BoolVar(&ui, "ui", false, "watch workload progress and logs in the terminal")
-		flags.Func("resume", "finish an interrupted selection from a Peira `report.json`", func(path string) error {
+		flags.Func("resume", "finish a stopped selection from a Peira `report.json`", func(path string) error {
 			if path == "" {
 				return errors.New("provide the path to report.json")
 			}
 			resume = path
+			return nil
+		})
+		// With --resume the two flags share one path. Give flag.Parse an
+		// explicit empty argument for the bare --retry-failed switch.
+		for i, arg := range args {
+			if (arg == "--retry-failed" || arg == "-retry-failed") && (i+1 == len(args) || strings.HasPrefix(args[i+1], "-")) {
+				args = slices.Clone(args)
+				args[i] += "="
+			}
+		}
+		flags.Func("retry-failed", "retry failed workloads from `report.json` (omit path with --resume)", func(path string) error {
+			retryFailed, retryReport = true, path
 			return nil
 		})
 		flags.Func("order", "workload order: longest, shortest or declared (default longest, shortest with --fail-fast)", func(value string) error {
@@ -146,8 +160,14 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	if debugging && (*workload == "" || localPort < 0 || localPort > 65535 || debugTimeout <= 0) {
 		return errors.New("debug requires --workload, a valid local port, and a positive session timeout")
 	}
-	if resume != "" && (*workload != "" || *rootName != "" || *replay != "" || *group != "" || *filter != "" || *label != "") {
-		return errors.New("--resume supplies the selection and cannot be combined with --group, --filter, --label, --workload, --root or --replay")
+	if retryFailed && retryReport == "" && resume == "" {
+		return errors.New("--retry-failed requires a report.json path or --resume REPORT")
+	}
+	if retryReport != "" && resume != "" {
+		return errors.New("supply one report with --resume REPORT --retry-failed")
+	}
+	if (resume != "" || retryFailed) && (*workload != "" || *rootName != "" || *replay != "" || *group != "" || *filter != "" || *label != "") {
+		return errors.New("--resume and --retry-failed supply the selection and cannot be combined with --group, --filter, --label, --workload, --root or --replay")
 	}
 	if (*rootName != "" || *replay != "") && *workload == "" {
 		return errors.New("--root and --replay require --workload")
@@ -161,17 +181,33 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	}
 	durations := filepath.Join(root, ".peira", "results", "durations.json")
 	var prior *resumePlan
+	var retryOf string
 	var tests []testConfig
-	if resume != "" {
-		prior, err = readResume(resume)
+	if path := cmp.Or(resume, retryReport); path != "" {
+		source, err := readResume(path, retryFailed)
 		if err != nil {
-			return fmt.Errorf("resume from %q: %w", resume, err)
+			return fmt.Errorf("read run %q: %w", path, err)
 		}
-		tests, err = prior.selection(cfg)
+		if resume != "" {
+			prior = source
+			*rootName = prior.Results.Extra.Root
+		} else {
+			// A fresh retry uses only names. No earlier outcomes or inputs
+			// belong to a run of the current build.
+			retryOf = source.RunID
+			for name, w := range source.prior {
+				if !w.failed() {
+					delete(source.prior, name)
+				}
+			}
+			if len(source.prior) == 0 {
+				return errors.New("no failed workloads in the recorded run")
+			}
+		}
+		tests, err = source.selection(cfg)
 		if err != nil {
 			return err
 		}
-		*rootName = prior.Results.Extra.Root
 	} else if *workload == "" {
 		tests, err = selectTests(cfg, *group, *filter, *label)
 		if err != nil {
@@ -242,8 +278,12 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 			return err
 		}
 	}
-	if order != "declared" && len(tests) > 1 {
-		orderWorkloads(tests, order, *failFast, readDurations(durations))
+	if len(tests) > 1 {
+		var history durationHistory
+		if order != "declared" {
+			history = readDurations(durations)
+		}
+		orderWorkloads(tests, order, *failFast, history)
 	}
 	if slices.ContainsFunc(tests, func(t testConfig) bool { return t.fixtureName() != "" }) {
 		if _, err := exec.LookPath("kapp"); err != nil {
@@ -302,6 +342,9 @@ func runCLI(ctx context.Context, args []string, root string, stdout, stderr io.W
 	}
 	if prior != nil {
 		prior.merge(&report)
+	}
+	if retryOf != "" {
+		report.Results.Extra["retryOf"] = retryOf
 	}
 	if view != nil {
 		view.close()

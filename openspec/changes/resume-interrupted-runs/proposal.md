@@ -8,6 +8,7 @@ Stopping a large selection can discard hours of completed work. A caller needs t
 
 - Give an interrupted `peira run` a cancellation marker and exit 130 after cleanup.
 - Accept `peira run --resume REPORT` to run unfinished workloads and carry earlier outcomes and evidence into one fresh report.
+- Let callers resume work left by fail-fast, retry just the failures on a new build, or retry failures first while finishing the original selection.
 
 ## Capabilities
 

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Developers and unattended callers can finish a cancelled selection without repeating completed work or hiding failures.
+Developers and unattended callers can finish interrupted selections and explicitly retry failed workloads.
 
 ## ADDED Requirements
 
@@ -20,7 +20,7 @@ Run `go test -run 'TestRunCancellation|TestRunViewCancel|TestExclusiveAdmission'
 
 ### Requirement: Resume the recorded selection
 
-`peira run --resume REPORT` SHALL check the original selection and declared inputs before starting work. It SHALL retain complete results, including failures, and run interrupted and unstarted workloads from scratch under ordinary scheduling rules. It SHALL reject conflicting selectors or incompatible recorded inputs before allocation.
+`peira run --resume REPORT` SHALL check the original selection and declared inputs before starting work. By default it SHALL retain complete results, including failures, and run interrupted and unstarted workloads from scratch under ordinary scheduling rules. It SHALL reject conflicting selectors or incompatible recorded inputs before allocation.
 
 #### Scenario: Finish a mixed run
 
@@ -38,6 +38,25 @@ Run `go test -run 'TestRunCancellation|TestRunViewCancel|TestExclusiveAdmission'
 
 - **WHEN** a selected workload is missing or its template, worker image reference, fixture inputs or selected binary differs
 - **THEN** Peira identifies the mismatch without creating namespaces or removing earlier evidence
+
+### Requirement: Retry failures independently or during resume
+
+`peira run --retry-failed REPORT` SHALL run just the failed workload names against the current build. With `--resume REPORT --retry-failed`, Peira SHALL check the original inputs and admit retries before unfinished work within each priority and exclusive boundary. The new result of a retried workload SHALL replace its previous outcome in the new verdict. The source report SHALL remain unchanged.
+
+#### Scenario: Check a fix
+
+- **GIVEN** a report with a pass, a failure and work left by fail-fast
+- **WHEN** the caller retries failures alone after changing the worker image
+- **THEN** only the failed workload runs on the new image and only its results count
+
+#### Scenario: Finish a fail-fast selection
+
+- **WHEN** the caller resumes that report with unchanged inputs
+- **THEN** plain resume runs only the unstarted work and retains the failure
+- **AND** with retry enabled Peira schedules the failure first, retains the pass and counts each final outcome once
+- **AND** a changed worker image still prevents combined resume
+
+Run `go test -run TestRetry .` for [selection, ordering and verdicts](../../../../../resume_test.go).
 
 ### Requirement: Preserve the source of results
 

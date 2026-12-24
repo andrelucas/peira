@@ -37,6 +37,8 @@ current kubeconfig context unless you pass --context.
 Examples
   peira run --group smoke
   peira run --resume .peira/results/run-123/report.json
+  peira run --retry-failed .peira/results/run-123/report.json
+  peira run --resume .peira/results/run-123/report.json --retry-failed
   peira run --workload smoke/health`
 
 const debugHelp = `Usage: peira debug --workload NAME [options]

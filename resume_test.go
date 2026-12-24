@@ -75,7 +75,7 @@ func TestResumeSelection(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		p, err := readResume(path)
+		p, err := readResume(path, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -100,7 +100,7 @@ func TestResumeIncompatible(t *testing.T) {
 		},
 		func(t *testConfig) { t.Exclusive = true },
 	} {
-		p, err := readResume(path)
+		p, err := readResume(path, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,7 +113,7 @@ func TestResumeIncompatible(t *testing.T) {
 			t.Fatalf("mismatch: %v", err)
 		}
 	}
-	p, err := readResume(path)
+	p, err := readResume(path, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestResumeLiveFailure(t *testing.T) {
 	if err := writeJSON(path, report); err != nil {
 		t.Fatal(err)
 	}
-	p, err := readResume(path)
+	p, err := readResume(path, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestResumeLiveFailure(t *testing.T) {
 func TestResumeRepeated(t *testing.T) {
 	path, cfg, _ := interruptedReport(t)
 	for i := range 2 {
-		p, err := readResume(path)
+		p, err := readResume(path, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -211,13 +211,143 @@ func TestResumeOptions(t *testing.T) {
 	}
 }
 
-func TestResumeOnlyCancelled(t *testing.T) {
+func TestRetryOptions(t *testing.T) {
+	path, _, _ := interruptedReport(t)
+	root := t.TempDir()
+	writeConfig(t, root, `tests:
+- {name: fail, image: worker:v2, command: [test], report: junit}
+`)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--retry-failed"}, "report.json"},
+		{[]string{"--retry-failed", path, "--filter", "something"}, "--filter"},
+		{[]string{"--retry-failed", path, "--resume", path}, "one report"},
+		{[]string{"--retry-failed", path, "--kubeconfig", filepath.Join(root, "missing")}, "load Kubernetes context"},
+		{[]string{"--resume", path, "--retry-failed"}, "missing from the current configuration"},
+		{[]string{"--retry-failed", "--resume", path}, "missing from the current configuration"},
+	} {
+		err := runCLI(t.Context(), append([]string{"run"}, tc.args...), root, io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: want %q, got %v", tc.args, tc.want, err)
+		}
+	}
+}
+
+func TestRetryCompletedRun(t *testing.T) {
+	path, _, report := interruptedReport(t)
+	w := report.Results.Extra["workloads"].([]workloadResult)[:2]
+	report.Results.Extra["workloads"] = w
+	report.Results.Extra["cancelled"] = false
+	report.Results.Tests = report.Results.Tests[:2]
+	report.Results.Summary = summarize(report.Results.Tests)
+	report.Results.Errors = nil
+	if err := writeJSON(path, report); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	writeConfig(t, root, `tests:
+- {name: pass, image: worker:v1, command: [test], report: junit}
+- {name: fail, image: worker:v2, command: [test], report: junit}
+`)
+	args := []string{"run", "--resume", path, "--retry-failed"}
+	if err := runCLI(t.Context(), args, root, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "inputs changed") {
+		t.Fatalf("combined retry did not check the worker image: %v", err)
+	}
+	w[1].Status = "pass"
+	report.Results.Tests[1].Status = "passed"
+	report.Results.Summary = summarize(report.Results.Tests)
+	if err := writeJSON(path, report); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCLI(t.Context(), []string{"run", "--retry-failed", path}, root, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "no failed workloads") {
+		t.Fatalf("empty selection: %v", err)
+	}
+}
+
+func TestRetryPlainFailFastResume(t *testing.T) {
+	path, cfg, report := interruptedReport(t)
+	w := report.Results.Extra["workloads"].([]workloadResult)
+	w[3].Status, w[3].Reason = "not_run", "fail-fast"
+	report.Results.Extra["workloads"] = append(w[:2], w[3])
+	report.Results.Extra["cancelled"] = false
+	report.Results.Tests = report.Results.Tests[:2]
+	report.Results.Summary = summarize(report.Results.Tests)
+	report.Results.Errors = nil
+	if err := writeJSON(path, report); err != nil {
+		t.Fatal(err)
+	}
+	p, err := readResume(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests, err := p.selection(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := p.pending(tests)
+	if err != nil || len(pending) != 1 || pending[0].Name != "blocked" || len(p.kept) != 2 || summarize(p.Results.Tests).Failed != 1 {
+		t.Fatalf("plain resume: pending %v, kept %v, err %v", pending, p.kept, err)
+	}
+}
+
+func TestRetryCombined(t *testing.T) {
+	path, cfg, _ := interruptedReport(t)
+	// Declare unfinished work before the slow failure.
+	cfg.Tests[1], cfg.Tests[3] = cfg.Tests[3], cfg.Tests[1]
+	for _, order := range []string{"declared", "shortest", "longest"} {
+		p, err := readResume(path, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tests, err := p.selection(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pending, err := p.pending(tests)
+		if err != nil {
+			t.Fatal(err)
+		}
+		orderWorkloads(pending, order, true, durationHistory{"fail": {100}, "error": {10}})
+		if len(pending) != 3 || pending[0].Name != "fail" || len(p.kept) != 1 || p.kept[0].Name != "pass" {
+			t.Fatalf("%s: got %v, kept %v", order, pending, p.kept)
+		}
+		var r ctrfReport
+		var finished []workloadResult
+		for _, test := range pending {
+			finished = append(finished, workloadResult{Name: test.Name, Status: "pass"})
+			r.Results.Tests = append(r.Results.Tests, testCase{Suite: []string{test.Name}, Status: "passed"})
+		}
+		r.Results.Extra = map[string]any{"workloads": finished}
+		p.merge(&r)
+		if r.Results.Summary.Passed != 4 || r.Results.Summary.Tests != 4 || len(r.Results.Errors) != 0 ||
+			r.Results.Extra["resumedFrom"] != "old" || len(r.Results.Extra["workloads"].([]workloadResult)) != 4 {
+			t.Fatalf("previous failure counted again: %+v", r.Results)
+		}
+	}
+}
+
+func TestRetryOrderingConstraints(t *testing.T) {
+	tests := []testConfig{
+		{Name: "high", Priority: 1}, {Name: "waiting"}, {Name: "retry", retry: true},
+		{Name: "exclusive", Exclusive: true}, {Name: "last", retry: true},
+	}
+	orderWorkloads(tests, "", false, nil)
+	for i, want := range []string{"high", "retry", "waiting", "exclusive", "last"} {
+		if tests[i].Name != want {
+			t.Fatalf("position %d: got %q, want %q", i, tests[i].Name, want)
+		}
+	}
+}
+
+func TestResumeRejectsUnrelatedExecutionError(t *testing.T) {
 	path, _, report := interruptedReport(t)
 	report.Results.Extra["cancelled"] = false
 	if err := writeJSON(path, report); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readResume(path); err == nil {
+	if _, err := readResume(path, false); err == nil {
 		t.Fatal("treated an execution error as cancellation")
 	}
 }
@@ -266,7 +396,7 @@ users: [{name: tester, user: {}}]
 
 func TestResumeEvidence(t *testing.T) {
 	path, cfg, _ := interruptedReport(t)
-	p, err := readResume(path)
+	p, err := readResume(path, false)
 	if err != nil {
 		t.Fatal(err)
 	}
